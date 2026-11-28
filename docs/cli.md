@@ -32,6 +32,48 @@ and work in the worktree that prints. Read the record afterwards with
 The **you / engineer** column below says who normally runs each verb. "both"
 means you will sometimes run it to look, and the engineer runs it to act.
 
+## Headless Claude Code missions
+
+Use Claude Code 2.1.259 or later, a trusted Git worktree, a versioned
+instruction file, and a separate Claude profile for direct Anthropic API use.
+Export the linked Console workspace key as `ANTHROPIC_API_KEY` before
+dispatching or resuming.
+
+```bash
+run_id=$(mellions run start --worktree /path/to/worktree --profile "$HOME/.claude-engineering-api" --prompt mission.md --budget 5)
+mellions run list
+mellions run status "$run_id"
+mellions run watch "$run_id"
+mellions run resume "$run_id" --prompt follow-up.md --budget 5
+```
+
+Prompt paths are relative to your terminal. Dispatch returns a run ID and
+leaves Claude working in the selected worktree. Ctrl-C ends a watch. Resume
+uses the recorded worktree, Claude profile and exact native session ID. It
+starts a new API invocation with its own budget and a new run ID.
+
+Claude loads the profile and project settings, hooks, skills and MCP
+configuration. Native allow, deny and sandbox rules apply. The launcher
+disables permission bypass and denies requests that require a person. Mellions
+checks for an active run or registered session on the selected worktree before
+launching. Use a dedicated worktree throughout the mission.
+
+Status shows the latest observed event, process outcome and available native
+result. A finished process with a successful result can still leave work on
+the assignment. Mellions keeps private records under `$(mellions config home)/runs`
+until you remove them. It stores event summaries and usage, while Claude
+keeps its resumable transcript under the selected profile. A per-worktree
+lock lives in Git's administrative directory.
+
+The USD limit is Claude's estimated cap for new work in that invocation.
+Native reported cost can include earlier work in the conversation and can
+differ from your bill. Confirm the actual credit balance, expiry and billing
+settings in [Claude Console](https://platform.claude.com/settings/billing)
+before running. Use a credits-only Console organization when paid overage is
+unwanted. Keep Anthropic billing overrides out of the selected Claude settings
+and use an organization policy that routes the profile directly to Anthropic.
+See [Anthropic's credit terms](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-and-team-plans).
+
 ## Survey — what needs attention
 
 ```
