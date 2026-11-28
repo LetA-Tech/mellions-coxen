@@ -205,6 +205,9 @@ const usage = `mellions — the second engineer's deterministic surface
         asks rather than defaulting to a path of its own.
   mellions doctor
   mellions install [-from <path|owner/repo>] [-runtime claude|codex] [-dry-run]
+  mellions run start|list|status|watch|resume
+        Dispatch and observe a headless Claude Code mission. See mellions run --help.
+
   mellions version
 
 Configuration is JSON at -config, $MELLIONS_CONFIG, ./mellions.json, or
@@ -225,6 +228,8 @@ func main() {
 		err = cmdSurvey(ctx, os.Args[2:])
 	case "sources":
 		err = cmdSources(os.Args[2:])
+	case "run":
+		err = cmdRun(ctx, os.Args[2:])
 	case "assign":
 		err = cmdAssign(ctx, os.Args[2:])
 	case "continue", "where":
