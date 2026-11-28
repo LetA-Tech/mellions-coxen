@@ -53,6 +53,8 @@ var usageForms = map[string]string{
 	"program show":      "program show [flags] [<slug>]",
 	"renew":             "renew [flags]",
 	"report":            "report <write|latest|digest|report> [flags] [<assignment-id>]",
+	"run start":         "run start --worktree DIR --profile DIR --prompt FILE --budget USD",
+	"run resume":        "run resume RUN_ID --prompt FILE --budget USD",
 	"sources":           "sources [flags]",
 	"state":             "state [flags]",
 	"survey":            "survey [flags]",
