@@ -16,29 +16,31 @@ a promotion, a verified deployment, a rollback and a changed next step.
 ## Find the procedure
 
 It belongs to the estate, never to this Skill. `mellions config show` names the
-checkouts directory. Read the remote branches, because a shared checkout can be
-far behind:
+owner and the repositories. Ask the remote, because a checkout can be far behind:
 
 ```bash
-for d in <checkouts>/*/; do for b in origin/dev origin/main; do
-  git -C "$d" ls-tree -r --name-only "$b" 2>/dev/null | grep 'release-center\.md$' | sed "s|^|$d $b |"
+for r in <repositories>; do for b in dev main; do
+  gh api "repos/<owner>/$r/git/trees/$b?recursive=1" \
+    --jq '.tree[].path | select(endswith("release-center.md"))' | sed "s|^|$r $b |"
 done; done
-git -C <directory> fetch origin && git -C <directory> show <branch>:<path>
+gh api "repos/<owner>/<repository>/contents/<path>?ref=<branch>" -H "Accept: application/vnd.github.raw"
 ```
 
-- **Nothing printed** is not yet an answer. Fetch the repository that keeps the
-  deployment playbook, and look again. Still nothing: this estate keeps no
-  release center, and there is nothing to do.
-- **Found:** follow it as written. It names the cards, the command, the limits
-  and who does what. Where it disagrees with this file, it wins.
+- **Printed twice:** read it on the working branch, `dev` where there is one.
+- **Printed nothing:** only a search in which every repository answered on one
+  branch means that this estate keeps no release center. After an error, say
+  that you did not find the procedure, and ask.
+- **Found:** it decides the steps: the cards, the command, the limits and who
+  does what. The rules below still hold.
 
 ## What holds in every estate
 
 - **Act on your own event.** Change the card of the work you lead. Another
   lead's card is asked for, not written.
 - **One session refreshes.** The procedure says where it is named. Unless that
-  is you, ask it for a refresh; two runs at once can overwrite each other. If it
-  no longer answers, tell the owner instead of quietly taking its place.
+  is you, ask it for a refresh; two runs at once can overwrite each other. If
+  nobody is named, or no refresh follows, tell the owner instead of quietly
+  taking its place.
 - **Read, never recall.** A version comes from the host or the tag, with the
   time it was read. When a read fails, the last value stays with its date, and
   you say what was not read.
