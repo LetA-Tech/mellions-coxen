@@ -63,7 +63,7 @@ const (
 
 	// Measured against the corpus, not chosen. Raising it is allowed and is
 	// meant to be argued for in the commit that does it.
-	corpusCatalogCharCeiling = 9323
+	corpusCatalogCharCeiling = 9610
 )
 
 // catalogLineChars is what one entry costs in the Characters regime, less the

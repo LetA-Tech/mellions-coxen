@@ -4,7 +4,7 @@ All notable Mellions Engineer changes intended for public users are recorded her
 
 ## Unreleased
 
-No user-facing changes have been recorded since `0.1.0`.
+- Added the `mellions-release-center` Skill: after a release event, a session finds the estate's own release-center procedure and follows it.
 
 ## 0.1.0 — 2026-09-03
 
