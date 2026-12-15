@@ -42,6 +42,9 @@ func TestNoRowPrintsACredentialUnderBashWithoutARefusal(t *testing.T) {
 		"su":   "#!/bin/bash\nwhile [[ $# -gt 0 ]]; do case $1 in -c|--command) exec bash -c \"$2\";; *) shift;; esac; done\nexit 0\n",
 		"psql": "#!/bin/bash\nexit 0\n",
 	}
+	for _, name := range []string{"runuser", "doas", "pkexec", "sg", "newgrp", "setpriv", "run0", "sudoedit"} {
+		stubs[name] = "#!/bin/sh\nexit 97\n"
+	}
 	for name, body := range stubs {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
@@ -58,6 +61,9 @@ func TestNoRowPrintsACredentialUnderBashWithoutARefusal(t *testing.T) {
 		out, _ := cmd.CombinedOutput()
 		cancel()
 		if !strings.Contains(string(out), fixture) {
+			if w := strings.Fields(row); len(w) > 0 && (w[0] == "su" || w[0] == "sudo") {
+				t.Errorf("a privilege-tool row printed nothing, so it was never checked: %q", row)
+			}
 			continue
 		}
 		printed++
