@@ -870,4 +870,10 @@ func TestALaneUnderApprovalAuthoritiesNamesTheProposalGate(t *testing.T) {
 	if got := a.Text(time.Now()); strings.Contains(got, "- gate:") {
 		t.Errorf("a binding with no approval authorities names a gate:\n%s", got)
 	}
+	if err := os.WriteFile(binding, []byte("approval_authorities: [Lucas]\napproval_model: merge-only\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Text(time.Now()); strings.Contains(got, "- gate:") {
+		t.Errorf("a merge-only binding names a pre-edit gate:\n%s", got)
+	}
 }
