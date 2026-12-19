@@ -204,7 +204,10 @@ const usage = `mellions — the second engineer's deterministic surface
         host's shifts land, and where a report is written. scripts/shift.sh
         asks rather than defaulting to a path of its own.
   mellions doctor
-  mellions install [-from <path|owner/repo>] [-runtime claude|codex] [-dry-run]
+  mellions install [-from <path|owner/repo>] [-runtime claude|codex|antigravity] [-dry-run]
+  mellions antigravity-hook SessionStart|PreInvocation|PreToolUse
+        Native Antigravity lifecycle hook adapter; reads protojson on stdin
+        when MELLIONS_HOOK is set and prints strict protojson on stdout.
   mellions run start|list|status|watch|resume
         Dispatch and observe a headless Claude Code mission. See mellions run --help.
 
@@ -270,6 +273,8 @@ func main() {
 		err = cmdSecret(os.Args[2:])
 	case "secret-check":
 		err = cmdSecretCheck(os.Args[2:])
+	case "antigravity-hook":
+		err = cmdAntigravityHook(ctx, os.Args[2:])
 	case "estate":
 		err = cmdEstate(ctx, os.Args[2:])
 	case "config":

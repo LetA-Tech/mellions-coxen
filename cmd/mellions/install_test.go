@@ -66,6 +66,15 @@ func TestInstallingClearsWhatIsThereBeforeAddingTheSource(t *testing.T) {
 			added = append(added, line)
 		}
 
+		if a.direct {
+			if len(cleared) != 1 {
+				t.Errorf("%s clears %v; want one plugin uninstall step", a.name, cleared)
+			}
+			if len(added) != 1 {
+				t.Errorf("%s adds %v; want one plugin install step", a.name, added)
+			}
+			continue
+		}
 		if len(cleared) < 2 {
 			t.Errorf("%s clears %v — the plugin and the marketplace are two objects and both "+
 				"have to go, or a new source cannot replace an old one", a.name, cleared)
@@ -140,8 +149,13 @@ func marketplaceDir(t *testing.T) string {
 // is asked only its version; clearing it first would leave it with no Mellions.
 // The other runtime still installs, and the command still fails, naming why.
 func TestARuntimeThatCannotRunKeepsItsRegistration(t *testing.T) {
-	logs := stubRuntimes(t, map[string]string{"claude": runs, "codex": cannotRun})
 	src := marketplaceDir(t)
+	if err := os.WriteFile(filepath.Join(src, "hooks.json"),
+		[]byte(`{"s":{"SessionStart":[{"type":"command","command":"true"}]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agyOK := fmt.Sprintf("case \"$*\" in \"plugin list --json\") printf '[{\"name\":\"mellions\",\"enabled\":true,\"version\":\"0.1.0\",\"path\":\"%s\",\"skills\":[\"s\"]}]\\n';; esac\n", src)
+	logs := stubRuntimes(t, map[string]string{"claude": runs, "codex": cannotRun, "agy": agyOK})
 
 	var err error
 	out := captureStdout(t, func() { err = cmdInstall(context.Background(), []string{"-from", src}) })
@@ -159,6 +173,15 @@ func TestARuntimeThatCannotRunKeepsItsRegistration(t *testing.T) {
 	if got := stubCalls(t, logs, "claude"); !reflect.DeepEqual(got, wantClaude) {
 		t.Errorf("claude was given %q, want %q", got, wantClaude)
 	}
+	wantAgy := []string{
+		"--version",
+		"plugin uninstall mellions",
+		"plugin install " + src,
+		"plugin list --json",
+	}
+	if got := stubCalls(t, logs, "agy"); !reflect.DeepEqual(got, wantAgy) {
+		t.Errorf("agy was given %q, want %q", got, wantAgy)
+	}
 	if err == nil || !strings.Contains(err.Error(), "Codex") || !strings.Contains(err.Error(), "exit status 127") {
 		t.Errorf("err = %v; want a failure naming Codex and its exit status", err)
 	}
@@ -170,17 +193,52 @@ func TestARuntimeThatCannotRunKeepsItsRegistration(t *testing.T) {
 // TestADryRunRunsNotEvenTheProbe: -dry-run says what would run and runs
 // nothing, the read-only probe included.
 func TestADryRunRunsNotEvenTheProbe(t *testing.T) {
-	logs := stubRuntimes(t, map[string]string{"claude": runs, "codex": cannotRun})
+	logs := stubRuntimes(t, map[string]string{"claude": runs, "codex": cannotRun, "agy": cannotRun})
 	out := captureStdout(t, func() {
 		_ = cmdInstall(context.Background(), []string{"-from", marketplaceDir(t), "-dry-run"})
 	})
-	for _, name := range []string{"claude", "codex"} {
+	for _, name := range []string{"claude", "codex", "agy"} {
 		if got := stubCalls(t, logs, name); got != nil {
 			t.Errorf("a dry run gave %s %q", name, got)
 		}
 	}
 	if !strings.Contains(out, "would run: ") || !strings.Contains(out, " --version") {
 		t.Errorf("a dry run does not say it would probe first:\n%s", out)
+	}
+}
+
+func TestInstallAntigravityDirectStepsAndLocalRequirement(t *testing.T) {
+	src := marketplaceDir(t)
+	if err := os.WriteFile(filepath.Join(src, "hooks.json"),
+		[]byte(`{"s":{"SessionStart":[{"type":"command","command":"true"}]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agyOK := fmt.Sprintf("case \"$*\" in \"plugin list --json\") printf '[{\"name\":\"mellions\",\"enabled\":true,\"version\":\"0.1.0\",\"path\":\"%s\",\"skills\":[\"a\",\"b\"]}]\\n';; esac\n", src)
+	logs := stubRuntimes(t, map[string]string{"agy": agyOK})
+
+	var err error
+	out := captureStdout(t, func() {
+		err = cmdInstall(context.Background(), []string{"-runtime", "antigravity", "-from", src})
+	})
+	if err != nil {
+		t.Fatalf("install -runtime antigravity failed: %v\n%s", err, out)
+	}
+	want := []string{
+		"--version",
+		"plugin uninstall mellions",
+		"plugin install " + src,
+		"plugin list --json",
+	}
+	if got := stubCalls(t, logs, "agy"); !reflect.DeepEqual(got, want) {
+		t.Errorf("agy was given %q, want %q", got, want)
+	}
+
+	err = nil
+	captureStdout(t, func() {
+		err = cmdInstall(context.Background(), []string{"-runtime", "antigravity", "-from", "LetA-Tech/mellions-coxen"})
+	})
+	if err == nil || !strings.Contains(err.Error(), "requires a local checkout") {
+		t.Errorf("owner/repo install err = %v; want local checkout requirement", err)
 	}
 }
 

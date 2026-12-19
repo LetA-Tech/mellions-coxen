@@ -32,6 +32,8 @@ func cmdHere(args []string) error {
 	cfgPath := fs.String("config", "", "config file")
 	dir := fs.String("C", "", "the working tree; default the current directory")
 	pid := fs.Int("pid", 0, "the runtime process; default what the runtime exports")
+	rtFlag := fs.String("runtime", "", "runtime name when no session environment variable is set")
+	sessionFlag := fs.String("session", "", "session id when no session environment variable is set")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -46,8 +48,8 @@ func cmdHere(args []string) error {
 	}
 	runtime, id := presence.Here()
 	if id == "" {
-		id = sess
-		runtime = "claude"
+		id = firstNonEmpty(*sessionFlag, sess)
+		runtime = firstNonEmpty(*rtFlag, "claude")
 	}
 	if id == "" {
 		return nil
@@ -60,9 +62,17 @@ func cmdHere(args []string) error {
 	if *pid == 0 {
 		*pid = os.Getppid()
 	}
+	registerHere(cfg, runtime, id, here, *pid)
+	return nil
+}
+
+func registerHere(cfg *Config, runtime, id, here string, pid int) {
+	if id == "" || pid <= 0 {
+		return
+	}
 	now := time.Now().UTC()
 	rec := presence.Session{
-		ID: id, Runtime: runtime, PID: *pid, Cwd: here, Seen: now,
+		ID: id, Runtime: runtime, PID: pid, Cwd: here, Seen: now,
 		Repo:   repoOf(here),
 		Branch: strings.TrimSpace(gitOut(here, "rev-parse", "--abbrev-ref", "HEAD")),
 	}
@@ -77,10 +87,9 @@ func cmdHere(args []string) error {
 	}
 	store := cfg.presences()
 	if err := store.Register(rec); err != nil {
-		return nil
+		return
 	}
 	store.Prune(now, 7*24*time.Hour)
-	return nil
 }
 
 // cmdWho says who else is working here.

@@ -80,6 +80,16 @@ func cmdSecretCheck(args []string) error {
 		return nil
 	}
 
+	var d decision
+	d.Output.Event = preToolUseEvent
+	d.Output.Decide = "deny"
+	d.Output.Reason = secretDenyReason(findings)
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(d)
+}
+
+func secretDenyReason(findings []secretread.Finding) string {
 	var reasons []string
 	for _, f := range findings {
 		reasons = append(reasons, "  "+f.Reason())
@@ -87,11 +97,7 @@ func cmdSecretCheck(args []string) error {
 	if n := len(reasons); n > 6 {
 		reasons = append(reasons[:6], "  … and "+strconv.Itoa(n-6)+" more.")
 	}
-
-	var d decision
-	d.Output.Event = preToolUseEvent
-	d.Output.Decide = "deny"
-	d.Output.Reason = "This command may read a credential into the transcript. The guard " +
+	return "This command may read a credential into the transcript. The guard " +
 		"judges by names and denies what it cannot show does not print; it has not run or " +
 		"modelled this command:\n\n" +
 		strings.Join(reasons, "\n") + "\n\n" +
@@ -104,7 +110,4 @@ func cmdSecretCheck(args []string) error {
 		"or `source <file>`. Confirm a file's shape with `wc -c` / `stat`, never by " +
 		"printing part of it. If you genuinely need a key's value, you need the program " +
 		"that consumes it to read the file, not the transcript to carry it."
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetEscapeHTML(false)
-	return enc.Encode(d)
 }

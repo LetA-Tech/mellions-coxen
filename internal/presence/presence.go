@@ -159,6 +159,8 @@ func (s Session) Resume() string {
 		return "claude --resume " + s.ID
 	case "codex":
 		return "codex resume " + s.ID
+	case "antigravity":
+		return "agy --conversation " + s.ID
 	}
 	return ""
 }

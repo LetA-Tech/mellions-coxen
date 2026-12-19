@@ -1,0 +1,34 @@
+{
+  "mellions-session-start": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bin=\"${MELLIONS_BIN:-$(command -v mellions || printf '%s/.local/bin/mellions' \"$HOME\")}\"; if [ -x \"$bin\" ]; then MELLIONS_HOOK=1 exec \"$bin\" antigravity-hook SessionStart; else printf '{}\\n'; fi",
+        "timeout": 20
+      }
+    ]
+  },
+  "mellions-awareness": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "bin=\"${MELLIONS_BIN:-$(command -v mellions || printf '%s/.local/bin/mellions' \"$HOME\")}\"; if [ -x \"$bin\" ]; then MELLIONS_HOOK=1 exec \"$bin\" antigravity-hook PreInvocation; else printf '{}\\n'; fi",
+        "timeout": 15
+      }
+    ]
+  },
+  "mellions-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file|edit_file|write_file|send_message",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bin=\"${MELLIONS_BIN:-$(command -v mellions || printf '%s/.local/bin/mellions' \"$HOME\")}\"; if [ -x \"$bin\" ]; then MELLIONS_HOOK=1 exec \"$bin\" antigravity-hook PreToolUse; else printf '{}\\n'; fi",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

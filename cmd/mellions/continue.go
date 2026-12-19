@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sort"
@@ -109,6 +110,10 @@ func cmdContinue(ctx context.Context, args []string) error {
 // one repository that reads three lanes on another before its own is reading
 // somebody else's desk.
 func continueBrief(as *assignment.Store, repo string, held map[string]presence.Session, me, self string) error {
+	return continueBriefTo(os.Stdout, as, repo, held, me, self)
+}
+
+func continueBriefTo(w io.Writer, as *assignment.Store, repo string, held map[string]presence.Session, me, self string) error {
 	open, damaged, err := as.ListWithDamage(false)
 	if err != nil {
 		return err
@@ -124,7 +129,7 @@ func continueBrief(as *assignment.Store, repo string, held map[string]presence.S
 	now := time.Now()
 	const most = 8
 	if len(open) > most {
-		fmt.Printf("%d assignments are open; the %d most relevant are below and `mellions assign list` has the rest.\n\n", len(open), most)
+		fmt.Fprintf(w, "%d assignments are open; the %d most relevant are below and `mellions assign list` has the rest.\n\n", len(open), most)
 	}
 	for i, a := range open {
 		if i == most {
@@ -134,8 +139,8 @@ func continueBrief(as *assignment.Store, repo string, held map[string]presence.S
 		if repo != "" && a.Repo != repo {
 			where = ", another repository"
 		}
-		fmt.Printf("- %s (%s%s, %s ago) %s\n", a.ID, a.State, where, humanAge(now.Sub(a.UpdatedAt)), firstLineOf(a.Objective))
-		fmt.Printf("    %s on %s", a.Repo, a.Branch)
+		fmt.Fprintf(w, "- %s (%s%s, %s ago) %s\n", a.ID, a.State, where, humanAge(now.Sub(a.UpdatedAt)), firstLineOf(a.Objective))
+		fmt.Fprintf(w, "    %s on %s", a.Repo, a.Branch)
 		// The worktree is the one line here a session acts on directly — it is
 		// an address, not a description — and nothing updates it when a lane
 		// moves or finishes. One stat is cheaper than sending a session to a
@@ -145,37 +150,37 @@ func continueBrief(as *assignment.Store, repo string, held map[string]presence.S
 		// branch may be gone too, and `mellions continue` establishes both.
 		if a.Worktree != "" {
 			if _, err := os.Stat(a.Worktree); err != nil {
-				fmt.Printf(" — the worktree it names, %s, is not there", a.Worktree)
+				fmt.Fprintf(w, " — the worktree it names, %s, is not there", a.Worktree)
 			} else {
-				fmt.Printf(" in %s", a.Worktree)
+				fmt.Fprintf(w, " in %s", a.Worktree)
 			}
 		}
-		fmt.Println()
+		fmt.Fprintln(w)
 		// A lane whose session is still running is not work to pick up, and the
 		// difference is invisible in the line above: `active, 0m ago` reads the
 		// same whether the holder died an hour ago or is mid-edit. Two shifts
 		// launched seconds apart were both handed one lane this way, and the
 		// second was invited to `claude --resume` a session that was alive.
 		if p, ok := liveHolder(a, held); ok {
-			fmt.Printf("    HELD RIGHT NOW by a live %s session %s (pid %d) in %s — not yours to take. %s\n",
+			fmt.Fprintf(w, "    HELD RIGHT NOW by a live %s session %s (pid %d) in %s — not yours to take. %s\n",
 				p.Runtime, shortSHA(p.ID), p.PID, p.Cwd, self)
-			fmt.Printf("    Choose other work. If two lanes on this really are wanted, `mellions assign open ... -alongside` says so deliberately; `mellions who` shows the peer.\n")
+			fmt.Fprintf(w, "    Choose other work. If two lanes on this really are wanted, `mellions assign open ... -alongside` says so deliberately; `mellions who` shows the peer.\n")
 		} else if s, ok := a.Latest(); ok && s.Resume() != "" && me != "" && s.ID == me {
-			fmt.Printf("    last worked in %s session %s, which is your own session id — nothing to resume\n",
+			fmt.Fprintf(w, "    last worked in %s session %s, which is your own session id — nothing to resume\n",
 				s.Runtime, shortSHA(s.ID))
 		} else if ok && s.Resume() != "" {
-			fmt.Printf("    last worked in %s session %s — `%s` if it still opens. %s\n",
+			fmt.Fprintf(w, "    last worked in %s session %s — `%s` if it still opens. %s\n",
 				s.Runtime, shortSHA(s.ID), s.Resume(), self)
 		}
 		if a.Handoff != "" {
-			fmt.Printf("    handoff: %s\n", clip(firstLineOf(a.Handoff), 240))
+			fmt.Fprintf(w, "    handoff: %s\n", clip(firstLineOf(a.Handoff), 240))
 		} else if n := len(a.Findings); n > 0 {
 			f := a.Findings[n-1]
-			fmt.Printf("    last note (%s): %s\n", f.Kind, clip(firstLineOf(f.Text), 240))
+			fmt.Fprintf(w, "    last note (%s): %s\n", f.Kind, clip(firstLineOf(f.Text), 240))
 		}
 	}
 	for _, id := range damaged {
-		fmt.Printf("- %s: the record exists and could not be read; its branch and commits are untouched\n", id)
+		fmt.Fprintf(w, "- %s: the record exists and could not be read; its branch and commits are untouched\n", id)
 	}
 	return nil
 }

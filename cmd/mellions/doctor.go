@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -123,7 +124,8 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		}
 	}
 
-	for _, rt := range []struct{ name, bin string }{{"claude", "claude"}, {"codex", "codex"}} {
+	var antigravityPath string
+	for _, rt := range []struct{ name, bin string }{{"claude", "claude"}, {"codex", "codex"}, {"antigravity", "agy"}} {
 		p, ok := locateBinary(rt.bin)
 		if !ok {
 			line("runtime "+rt.name, "absent", "not on PATH or in the usual places")
@@ -131,6 +133,21 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		}
 		state, detail := pluginState(rt.name, p)
 		line("runtime "+rt.name, state, detail)
+		if rt.name == "antigravity" {
+			if agy, found := readAntigravityPlugin(p); found && agy.Path != "" {
+				antigravityPath = agy.Path
+			}
+		}
+	}
+	if antigravityPath != "" {
+		hf := filepath.Join(antigravityPath, "hooks.json")
+		if hs, err := pluginreg.ReadAntigravityHooks(hf); err != nil {
+			line("antigravity hooks", "ABSENT", hf+": "+err.Error())
+		} else if len(hs) == 0 {
+			line("antigravity hooks", "ABSENT", hf+" declares no SessionStart hooks")
+		} else {
+			line("antigravity hooks", "present", fmt.Sprintf("%d SessionStart hooks declared in %s", len(hs), hf))
+		}
 	}
 
 	reg := pluginreg.Read(home(), pluginreg.ID)
@@ -368,6 +385,9 @@ func pluginRoot(reg pluginreg.Registration) string {
 	if root := os.Getenv("CLAUDE_PLUGIN_ROOT"); root != "" {
 		return root
 	}
+	if root := os.Getenv("PLUGIN_ROOT"); root != "" {
+		return root
+	}
 	return reg.LoadPath
 }
 
@@ -540,11 +560,64 @@ func codexPlatformPackage() (string, string) {
 	}
 }
 
+type antigravityPlugin struct {
+	Name    string   `json:"name"`
+	Enabled bool     `json:"enabled"`
+	Version string   `json:"version"`
+	Path    string   `json:"path"`
+	Skills  []string `json:"skills"`
+}
+
+func readAntigravityPlugin(bin string) (antigravityPlugin, bool) {
+	c, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(c, bin, "plugin", "list", "--json").Output()
+	if err != nil {
+		return antigravityPlugin{}, false
+	}
+	var list []antigravityPlugin
+	if err := json.Unmarshal(out, &list); err != nil {
+		return antigravityPlugin{}, false
+	}
+	for _, p := range list {
+		if p.Name == "mellions" {
+			return p, true
+		}
+	}
+	return antigravityPlugin{}, false
+}
+
 // pluginState reads the runtime's own record of installed plugins.
 func pluginState(runtime, bin string) (string, string) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "unknown", bin
+	}
+	if runtime == "antigravity" {
+		c, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(c, bin, "plugin", "list", "--json").CombinedOutput()
+		if err != nil {
+			return "unknown", "agy plugin list --json failed: " + firstLine(string(out))
+		}
+		var list []antigravityPlugin
+		if err := json.Unmarshal(out, &list); err != nil {
+			return "unknown", "cannot parse agy plugin list --json: " + err.Error()
+		}
+		for _, p := range list {
+			if p.Name != "mellions" {
+				continue
+			}
+			if !p.Enabled {
+				return "partial", fmt.Sprintf("mellions (%s) at %s — disabled; run `agy plugin enable mellions`", p.Version, p.Path)
+			}
+			hs, err := pluginreg.ReadAntigravityHooks(filepath.Join(p.Path, "hooks.json"))
+			if err != nil || len(hs) == 0 {
+				return "partial", fmt.Sprintf("mellions (%s) at %s, enabled, %d skills — no SessionStart hooks in hooks.json", p.Version, p.Path, len(p.Skills))
+			}
+			return "present", fmt.Sprintf("mellions (%s) at %s, enabled, %d skills, %d SessionStart hooks", p.Version, p.Path, len(p.Skills), len(hs))
+		}
+		return "absent", "on PATH, plugin not installed — `mellions install -runtime antigravity`"
 	}
 	if runtime == "codex" {
 		// Codex keeps no readable record; its own listing is the answer.
