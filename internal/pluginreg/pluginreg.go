@@ -381,6 +381,42 @@ func sessionStartHooks(path string) ([]string, error) {
 	return out, nil
 }
 
+// ReadAntigravityHooks names every SessionStart command declared in a native
+// Antigravity hooks.json manifest at the plugin root.
+func ReadAntigravityHooks(path string) ([]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var v map[string]struct {
+		Enabled      *bool `json:"enabled"`
+		SessionStart []struct {
+			Command string `json:"command"`
+		} `json:"SessionStart"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(v))
+	for name := range v {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []string
+	for _, name := range names {
+		h := v[name]
+		if h.Enabled != nil && !*h.Enabled {
+			continue
+		}
+		for _, entry := range h.SessionStart {
+			if entry.Command != "" {
+				out = append(out, entry.Command)
+			}
+		}
+	}
+	return out, nil
+}
+
 // Tree is the state of the git checkout a runtime loads a plugin from in
 // place. Where the runtime reads the plugin out of a checkout, what is
 // committed there is what the next session runs, so the commit it stands at,

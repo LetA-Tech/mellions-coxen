@@ -64,8 +64,31 @@ func cmdState(args []string) error {
 	if err != nil {
 		return nil
 	}
+	text := stateOutput(cfg, here, *session, *runtime, hookTranscript, hookCommand, *repeat)
+	if text == "" {
+		return nil
+	}
+	if *tool {
+		out, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{
+			"hookEventName": preToolUseEvent, "additionalContext": text}})
+		if err != nil {
+			return nil
+		}
+		fmt.Println(string(out))
+	} else {
+		fmt.Print(text)
+	}
+	return nil
+}
 
-	o := observe(cfg, here, *session, *runtime)
+// stateOutput computes the once-per-session awareness block and records any
+// newly surfaced notes. It returns "" when there is nothing new to say.
+func stateOutput(cfg *Config, here, session, runtime, transcript, command string, repeat bool) string {
+	prevTranscript, prevCommand := hookTranscript, hookCommand
+	hookTranscript, hookCommand = transcript, command
+	defer func() { hookTranscript, hookCommand = prevTranscript, prevCommand }()
+
+	o := observe(cfg, here, session, runtime)
 
 	// Every prompt and tool call is proof the session is still working; the
 	// record says so, and `who` can tell a working session from an idle one. It
@@ -73,8 +96,8 @@ func cmdState(args []string) error {
 	// it, and one that has since moved into another repository would otherwise
 	// be looked for in the tree it left. A lane it holds is not displaced —
 	// that is what the session works in, whatever directory it stands in.
-	if *session != "" {
-		_ = cfg.presences().Working(*session, presence.Work{
+	if session != "" {
+		_ = cfg.presences().Working(session, presence.Work{
 			Tree: o.Tree, Repo: o.Repo, Branch: o.Branch,
 		}, time.Now())
 	}
@@ -85,30 +108,21 @@ func cmdState(args []string) error {
 	// command that publishes, closes, files or destroys — and the memory below
 	// says each once, so a moment reached ten times costs one line.
 	notes = append(notes, awareness.MomentNotes(hookCommand)...)
-	said := awareness.Said{Path: awareness.SaidPath(cfg.reportRoot(), *runtime, sessionKey(*session, here))}
-	if !*repeat {
+	said := awareness.Said{Path: awareness.SaidPath(cfg.reportRoot(), runtime, sessionKey(session, here))}
+	if !repeat {
 		notes = said.Fresh(notes)
 	}
 	clock := clockLine(time.Now(), os.Getenv("MELLIONS_DEADLINE"))
 	if len(notes) == 0 && clock == "" {
-		return nil
+		return ""
 	}
-	if *tool {
-		out, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{
-			"hookEventName": preToolUseEvent, "additionalContext": stateText(notes, clock)}})
-		if err != nil {
-			return nil
-		}
-		fmt.Println(string(out))
-	} else {
-		fmt.Print(stateText(notes, clock))
-	}
-	if !*repeat {
+	text := stateText(notes, clock)
+	if !repeat {
 		_ = said.Remember(notes)
 	}
 	awareness.Prune(cfg.reportRoot(), 7*24*time.Hour, time.Now())
 	awareness.PruneDelivered(cfg.reportRoot(), 7*24*time.Hour, time.Now())
-	return nil
+	return text
 }
 
 // observe establishes the situation. Every failure is swallowed: this runs on
@@ -168,7 +182,7 @@ func observe(cfg *Config, here, me, runtime string) awareness.Observation {
 	// under the runtime's projects directory. Its model decides which
 	// compactions it is measured against.
 	transcript := hookTranscript
-	if transcript == "" && me != "" {
+	if transcript == "" && me != "" && runtime == "claude" {
 		if m, _ := filepath.Glob(filepath.Join(home(), ".claude", "projects", "*", me+".jsonl")); len(m) > 0 {
 			sort.Strings(m)
 			transcript = m[0]

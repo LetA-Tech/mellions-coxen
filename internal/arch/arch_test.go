@@ -108,8 +108,12 @@ func TestEveryPackageAdvertisesOneVersion(t *testing.T) {
 	root := repoRoot(t)
 	claude := manifestField(t, filepath.Join(root, ".claude-plugin", "plugin.json"), "version")
 	codex := manifestField(t, filepath.Join(root, ".codex-plugin", "plugin.json"), "version")
+	antigravity := manifestField(t, filepath.Join(root, "plugin.json"), "version")
 	if claude != codex {
 		t.Errorf("Claude plugin says %q, Codex plugin says %q", claude, codex)
+	}
+	if claude != antigravity {
+		t.Errorf("Claude plugin says %q, Antigravity plugin says %q", claude, antigravity)
 	}
 	var market struct {
 		Plugins []struct{ Name, Version, License string } `json:"plugins"`
@@ -131,6 +135,9 @@ func TestEveryPackageAdvertisesOneVersion(t *testing.T) {
 	if codexLic := manifestField(t, filepath.Join(root, ".codex-plugin", "plugin.json"), "license"); codexLic != licence {
 		t.Errorf("Codex plugin licence %q, Claude plugin licence %q", codexLic, licence)
 	}
+	if agyLic := manifestField(t, filepath.Join(root, "plugin.json"), "license"); agyLic != licence {
+		t.Errorf("Antigravity plugin licence %q, Claude plugin licence %q", agyLic, licence)
+	}
 	if raw, err := os.ReadFile(filepath.Join(root, "LICENSE")); err != nil || len(strings.TrimSpace(string(raw))) == 0 {
 		t.Fatalf("no LICENSE at the root: %v", err)
 	}
@@ -143,7 +150,7 @@ func TestEveryPackageAdvertisesTheCanonicalRepository(t *testing.T) {
 	root := repoRoot(t)
 	const repository = "https://github.com/LetA-Tech/mellions-coxen"
 	const homepage = "https://letatech.ca/mellions-coxen"
-	for _, manifest := range []string{".claude-plugin/plugin.json", ".codex-plugin/plugin.json"} {
+	for _, manifest := range []string{".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "plugin.json"} {
 		path := filepath.Join(root, manifest)
 		if got := manifestField(t, path, "homepage"); got != homepage {
 			t.Errorf("%s homepage = %q, want %q", manifest, got, homepage)
