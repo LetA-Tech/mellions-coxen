@@ -73,8 +73,11 @@ Four layers remain distinct:
    shared temporary root or a signal sent by name or pattern; and
    reading credential-bearing files into a transcript. The first two stay
    silent when their required context cannot be established. The credential
-   detector rejects a read shape it cannot prove non-printing;
-   `MELLIONS_SECRET_CHECK=off` is an explicit session-environment override. A
+   detector rejects a read shape it cannot prove non-printing, and admits a
+   Bash command only by the sha256 of its exact bytes against an unexpired
+   entry compiled into the binary, with an audit line and no permission
+   decision; `MELLIONS_SECRET_CHECK=off` is an explicit session-environment
+   override. A
    payload a guard cannot read whole (late, absent, undecodable, over its bound)
    is refused by all of them, as is a binary that exits or hangs before deciding,
    because the runtime reads a guard's silence as allow. `onFailure: block` in
