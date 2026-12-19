@@ -39,6 +39,7 @@ type adapter struct {
 	starts   []string // read-only; must exit 0 before anything is cleared
 	manual   string   // what this runtime needs from a person, and cannot be given
 	pluginID string
+	direct   bool // installs a local plugin directory directly, with no marketplace layer
 }
 
 // locate finds the runtime's binary. PATH first; then where the installers
@@ -87,12 +88,20 @@ var adapters = []adapter{
 			"once and accept the Mellions hooks when it asks, or run `/hooks` there.\n" +
 			"Until then the Skills load and the session-start context does not.",
 	},
+	{
+		name: "Antigravity", bin: "agy",
+		remove:   []string{"plugin", "uninstall", "mellions"},
+		install:  []string{"plugin", "install"},
+		starts:   []string{"--version"},
+		pluginID: "mellions",
+		direct:   true,
+	},
 }
 
 func cmdInstall(ctx context.Context, args []string) error {
 	fs := newFlagSet("install", flag.ContinueOnError)
 	from := fs.String("from", "", "where to install from: a local checkout, or owner/repo (default "+publishedSource+")")
-	only := fs.String("runtime", "", "install into one runtime only: claude or codex")
+	only := fs.String("runtime", "", "install into one runtime only: claude, codex, or antigravity")
 	dry := fs.Bool("dry-run", false, "say what would run, run nothing")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -140,8 +149,9 @@ func cmdInstall(ctx context.Context, args []string) error {
 	fmt.Println()
 
 	var installed, absent, skipped, failed []string
+	var antigravityBin string
 	for _, a := range adapters {
-		if *only != "" && !strings.EqualFold(*only, a.bin) {
+		if *only != "" && !strings.EqualFold(*only, a.bin) && !strings.EqualFold(*only, a.name) {
 			continue
 		}
 		path, ok := a.locate()
@@ -151,6 +161,12 @@ func cmdInstall(ctx context.Context, args []string) error {
 		}
 		a.bin = path
 		fmt.Printf("## %s — %s\n\n", a.name, path)
+		if a.direct && !local {
+			skipped = append(skipped, fmt.Sprintf("%s: requires a local checkout (-from <path>)", a.name))
+			fmt.Printf("  skipped: %s installs from a local plugin directory, not %s;\n"+
+				"  pass -from <checkout> to register it\n\n", a.name, source)
+			continue
+		}
 		if err := a.run(ctx, source, *dry); err != nil {
 			var u *unrunnable
 			if errors.As(err, &u) {
@@ -164,6 +180,9 @@ func cmdInstall(ctx context.Context, args []string) error {
 			continue
 		}
 		installed = append(installed, a.name)
+		if a.name == "Antigravity" {
+			antigravityBin = path
+		}
 		if a.manual != "" {
 			fmt.Printf("  Still needs you:\n")
 			for _, l := range strings.Split(a.manual, "\n") {
@@ -181,8 +200,12 @@ func cmdInstall(ctx context.Context, args []string) error {
 	}
 	switch {
 	case len(installed) > 1 && len(failed)+len(skipped) == 0:
-		fmt.Printf("%s %s. Both packages carry the same Skills, the same identity\n",
-			verb, strings.Join(installed, " and "))
+		which := "Both"
+		if len(installed) > 2 {
+			which = "All"
+		}
+		fmt.Printf("%s %s. %s packages carry the same Skills, the same identity\n",
+			verb, strings.Join(installed, " and "), which)
 		fmt.Println("and the same engineer; the deterministic surface is this binary in either.")
 	case len(installed) == 1 && len(failed)+len(skipped) == 0:
 		fmt.Printf("%s %s. It carries the Skills, the identity and the engineer;\n",
@@ -210,9 +233,19 @@ func cmdInstall(ctx context.Context, args []string) error {
 	if len(absent) > 0 {
 		fmt.Printf("\nNot found on PATH or in the usual places, so not touched: %s.\n", strings.Join(absent, ", "))
 	}
+	antigravityOnly := strings.EqualFold(*only, "antigravity") || strings.EqualFold(*only, "agy")
 	if !*dry {
-		if err := reportRegistration(); err != nil {
-			failed = append(failed, err.Error())
+		if !antigravityOnly {
+			if err := reportRegistration(); err != nil {
+				failed = append(failed, err.Error())
+			}
+		}
+		if antigravityBin != "" {
+			state, detail := pluginState("antigravity", antigravityBin)
+			fmt.Printf("\n## Antigravity\n\n  %-8s %s\n", state, detail)
+			if state != "present" {
+				failed = append(failed, "antigravity: "+detail)
+			}
 		}
 	}
 	if _, err := exec.LookPath("mellions"); err != nil {
@@ -383,6 +416,12 @@ type step struct {
 // made the ordinary act of installing from a checkout impossible on a machine
 // that had ever installed from anywhere else.
 func (a adapter) steps(source string) []step {
+	if a.direct {
+		return []step{
+			{a.remove, true},
+			{append(append([]string{}, a.install...), source), false},
+		}
+	}
 	return []step{
 		{a.remove, true},
 		{a.unmarket, true},

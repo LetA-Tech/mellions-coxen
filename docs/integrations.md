@@ -12,6 +12,7 @@ The important distinction is between a **model** and an **integration**. A model
 |---|---|---|---|
 | **Claude Code** | **First-class, production-used** | Native plugin registration, Skills, slash commands, session lifecycle hooks, prompt awareness, a shift clock on each tool call, and pre-compaction renewal | Deepest production use. Current unattended shift runner drives Claude Code. |
 | **Codex** | **Implemented, interactive** | Plugin marketplace registration, Skills, slash commands, and the Mellions hook manifest | Codex requires explicit hook trust. The current unattended shift runner does not drive Codex. This path has less production mileage than Claude Code. |
+| **Antigravity (`agy`)** | **Implemented, interactive** | Native root `plugin.json` and `hooks.json`, shared `skills/`, and `mellions antigravity-hook` adapter | Requires a local checkout (`mellions install -runtime antigravity -from <path>`). No `PreCompact`, `PreToolUse` `additionalContext`, slash-command directory loading, or unattended shift runner yet. |
 | **Models used inside an integrated runtime** | **Inherited from the runtime** | No model-specific Mellions adapter is required when the runtime already exposes the model through the supported integration | Mellions is intentionally not coupled to one model generation. |
 | **Opus 5** | **Runtime-dependent** | When used through Claude Code or another future supported runtime, it inherits that runtime's Mellions integration | This is not a separate direct model integration. |
 | **Fable 5** | **Integration target / experimental usage context** | No dedicated first-class adapter is shipped today | Do not interpret references to Fable experiments as a public runtime-support claim. |
@@ -52,6 +53,36 @@ mellions doctor
 to see whether Codex is installed and whether the hooks required by the current manifest are trusted.
 
 The current Codex path is interactive. Mellions' unattended shift runner is currently Claude Code-specific.
+
+## Antigravity integration
+
+Antigravity loads Mellions as a native plugin from the repository root (`plugin.json` and `hooks.json`) and shares the single `skills/` corpus with Claude Code and Codex.
+
+Install from a local checkout:
+
+```bash
+mellions install -runtime antigravity -from /path/to/mellions-coxen
+```
+
+`hooks.json` invokes `mellions antigravity-hook <event>` to translate Antigravity's camelCase protojson payloads and strict protojson responses onto Mellions' existing commands and guards:
+
+| Antigravity lifecycle surface | Mellions use |
+|---|---|
+| `SessionStart` | Inject identity (`agents/mellions.md`), working rules (`config/session-workflow.md`), register session presence (`runtime: "antigravity"`), work in flight, and the owner digest (skipped when `MELLIONS_DEADLINE` is set) |
+| `PreInvocation` | Gated on `invocationNum == 0` so turn-level situational awareness is injected once per turn rather than after every tool call |
+| `PreToolUse` | Guard `run_command` (secret-check, tmpglob/patternkill, shared-tree, pr-body-check), `read_file` (secret-check), `edit_file`/`write_file` (shared-tree), and `send_message` (clock-check, fail open) |
+
+Mellions does not replace Antigravity permissions, sandboxing, tools, MCP configuration, subagents, or model selection.
+
+Run `mellions doctor` to verify `runtime antigravity` (`agy plugin list --json`) and `antigravity hooks` (`hooks.json`).
+
+Current limitations:
+
+- Antigravity does not expose a `PreCompact` hook; `mellions renew` remains available on the CLI.
+- Antigravity's `PreToolUse` contract supports `decision`/`reason`/`permissionOverrides`/`overwrite` only, not `additionalContext`, so mid-turn awareness notes are not injected on tool calls.
+- Native Antigravity plugins do not load `commands/` directly, though `agy plugin install` converts those commands into skills.
+- The unattended shift runner remains Claude Code-specific.
+- `agy plugin install` requires a local directory path, not an `owner/repo` slug.
 
 ## What a future runtime integration needs
 

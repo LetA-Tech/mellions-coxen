@@ -27,6 +27,7 @@ var usageForms = map[string]string{
 	"assign reopen":     "assign reopen [flags] <id>",
 	"assign sweep":      "assign sweep [flags]",
 	"adopt":             "partner|program adopt [flags] [<slug>]",
+	"antigravity-hook":  "antigravity-hook [flags] <SessionStart|PreInvocation|PreToolUse>",
 	"away":              "away [flags]",
 	"back":              "back [flags]",
 	"cite check":        "cite check [flags]",
