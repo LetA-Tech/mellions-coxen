@@ -77,8 +77,8 @@ Four layers remain distinct:
    Bash command only by the sha256 of its exact bytes against an unexpired
    entry compiled into the binary, with an audit line and no permission
    decision; `MELLIONS_SECRET_CHECK=off` is an explicit session-environment
-   override. A
-   payload a guard cannot read whole (late, absent, undecodable, over its bound)
+   override.
+   A payload a guard cannot read whole (late, absent, undecodable, over its bound)
    is refused by all of them, as is a binary that exits or hangs before deciding,
    because the runtime reads a guard's silence as allow. `onFailure: block` in
    `hooks/hooks.json` makes a guard Claude Code kills, or that cannot start, a

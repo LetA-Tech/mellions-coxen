@@ -50,9 +50,8 @@ func cmdSecret(args []string) error {
 // Everything else is silence, and a Bash command with an exact, unexpired
 // table entry gets an audit line in place of the denial.
 //
-// It is a denial rather than a Skill sentence because the rule already existed
-// as a Skill sentence and as a header comment in the file that leaked, and
-// neither bound at the moment of action. A transcript is sent as it is
+// It is a denial rather than a Skill sentence because a sentence or a header
+// comment does not bind at the moment of action. A transcript is sent as it is
 // written, so this is the last point at which the credential is still secret.
 func cmdSecretCheck(args []string) error {
 	fs := newFlagSet("secret-check", flag.ContinueOnError)

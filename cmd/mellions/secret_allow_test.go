@@ -38,7 +38,7 @@ func secretTable(t *testing.T, now string, table map[string]secretEntry) {
 }
 
 func entryFor(key, expires string) map[string]secretEntry {
-	return map[string]secretEntry{commandHash(key): {Card: "0123456789ab", Block: 3, Expires: expires}}
+	return map[string]secretEntry{commandHash(key): {Doc: "0123456789ab", Block: 3, Expires: expires}}
 }
 
 func bashSecretCheck(t *testing.T, command string) string {
@@ -63,24 +63,28 @@ func TestSecretAllowNoEntryDeniesAndPrintsItsHash(t *testing.T) {
 func TestSecretAllowExactEntryAdmitsWithAnAuditLine(t *testing.T) {
 	secretTable(t, beforeExpiry, entryFor(reviewedCommand, "2026-12-19"))
 	out := bashSecretCheck(t, reviewedCommand)
-	if strings.Contains(out, "permissionDecision") {
-		t.Fatalf("an admission carried a permission decision: %s", out)
-	}
-	var got struct {
-		Output struct {
-			Event   string `json:"hookEventName"`
-			Context string `json:"additionalContext"`
-		} `json:"hookSpecificOutput"`
-	}
-	if err := json.Unmarshal([]byte(out), &got); err != nil {
+	// Exact key sets: any added field, a permission decision or the older
+	// top-level decision among them, could turn the audit line into a grant.
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &top); err != nil {
 		t.Fatalf("the admission is not output the runtime can parse: %v\n%s", err, out)
 	}
-	if got.Output.Event != preToolUseEvent {
-		t.Errorf("event = %q, want %q", got.Output.Event, preToolUseEvent)
+	if len(top) != 1 || top["hookSpecificOutput"] == nil {
+		t.Fatalf("the admission carries more than hookSpecificOutput: %s", out)
 	}
-	for _, want := range []string{commandHash(reviewedCommand), "card=0123456789ab", "block=3", "expires=2026-12-19", ".db_connection"} {
-		if !strings.Contains(got.Output.Context, want) {
-			t.Errorf("the audit line lacks %q: %q", want, got.Output.Context)
+	var inner map[string]string
+	if err := json.Unmarshal(top["hookSpecificOutput"], &inner); err != nil {
+		t.Fatalf("hookSpecificOutput is not two strings: %v\n%s", err, out)
+	}
+	if _, ok := inner["additionalContext"]; len(inner) != 2 || !ok {
+		t.Fatalf("hookSpecificOutput carries more than hookEventName and additionalContext: %s", out)
+	}
+	if inner["hookEventName"] != preToolUseEvent {
+		t.Errorf("event = %q, want %q", inner["hookEventName"], preToolUseEvent)
+	}
+	for _, want := range []string{commandHash(reviewedCommand), "doc=0123456789ab", "block=3", "expires=2026-12-19", ".db_connection"} {
+		if !strings.Contains(inner["additionalContext"], want) {
+			t.Errorf("the audit line lacks %q: %q", want, inner["additionalContext"])
 		}
 	}
 }
@@ -137,7 +141,7 @@ func TestSecretAllowNoWildcardOrPrefixAdmits(t *testing.T) {
 		{"uppercase hex", strings.ToUpper(hash)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			secretTable(t, beforeExpiry, map[string]secretEntry{c.key: {Card: "0123456789ab", Block: 3, Expires: "2026-12-19"}})
+			secretTable(t, beforeExpiry, map[string]secretEntry{c.key: {Doc: "0123456789ab", Block: 3, Expires: "2026-12-19"}})
 			if deny, _ := decided(t, bashSecretCheck(t, reviewedCommand)); !deny {
 				t.Fatalf("a table keyed %q admitted the command", c.key)
 			}
@@ -165,16 +169,16 @@ func TestSecretAllowNeverAdmitsAPathRead(t *testing.T) {
 }
 
 var (
-	secretKeyShape  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	secretCardShape = regexp.MustCompile(`^[0-9a-f]{12}$`)
+	secretKeyShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	secretDocShape = regexp.MustCompile(`^[0-9a-f]{12}$`)
 )
 
 func secretEntryFault(key string, e secretEntry) string {
 	if !secretKeyShape.MatchString(key) {
 		return "the key is not 64 lowercase hex characters"
 	}
-	if !secretCardShape.MatchString(e.Card) {
-		return "Card is not 12 lowercase hex characters"
+	if !secretDocShape.MatchString(e.Doc) {
+		return "Doc is not 12 lowercase hex characters"
 	}
 	if e.Block < 1 {
 		return "Block is not a positive number"
@@ -208,5 +212,19 @@ func TestSecretAllowTableShape(t *testing.T) {
 	}
 	if fault := secretEntryFault(good, secretEntry{"0123456789ab", 1, "2026-12-19"}); fault != "" {
 		t.Errorf("the shape check refused a valid entry: %s", fault)
+	}
+}
+
+func TestSecretAllowLongCommandLastByteDenies(t *testing.T) {
+	long := reviewedCommand + "\n" + strings.Repeat("printf '%s\\n' line\n", 4096) + "true"
+	if len(long) < 64<<10 {
+		t.Fatalf("the long command is only %d bytes", len(long))
+	}
+	secretTable(t, beforeExpiry, entryFor(long, "2026-12-19"))
+	if deny, _ := decided(t, bashSecretCheck(t, long)); deny {
+		t.Fatal("the exact long command was denied")
+	}
+	if deny, _ := decided(t, bashSecretCheck(t, long[:len(long)-1]+"x")); !deny {
+		t.Fatal("the long command with its last byte changed was admitted")
 	}
 }
