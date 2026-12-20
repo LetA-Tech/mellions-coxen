@@ -27,7 +27,7 @@ conclusions are the work.
 
 It is computed at the moment you ask and written nowhere. What persists between
 sessions is the assignment record itself, and its lifecycle is the work's:
-opened, worked, handed off, closed. Closing is refused while anything exists
+opened, worked, handed off, closed, then deleted with its folder. Closing is refused while anything exists
 only in the worktree, which is what stops the old state disappearing before the
 new one is written.
 

@@ -98,7 +98,9 @@ mellions assign handoff service-a-42 -file handoff.md
 The record carries established findings, hypotheses, next steps, session ids
 and the final handoff. A handoff on a claimed pull request is also posted to the
 pull request so another host can read it. Closing a lane refuses to discard
-uncommitted or unpushed work.
+uncommitted work, then deletes the lane's folder, record included, unless it
+says why it is kept (`docs/cli.md`, Assign). What another person or a later
+session needs goes on the issue or pull request first.
 
 When a repository keeps its own implementation worktree, adopt it:
 
@@ -164,7 +166,8 @@ opens; that session holds reasoning the assignment record cannot reproduce.
 Use `mellions assign reopen <id>` when handed-off or blocked work returns to
 active implementation. Use `mellions assign sweep` to inspect lanes whose pull
 requests may have merged or closed; `-apply` closes only those the tracker
-establishes are finished.
+establishes are finished, and deletes the folders of finished lanes that nothing
+holds.
 
 ## Several sessions
 

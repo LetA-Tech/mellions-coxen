@@ -7,6 +7,7 @@ package assignment
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -149,6 +150,23 @@ func (f *fakeTracker) PullRequests(_ context.Context, _, branch string) ([]claim
 		return nil, f.fail
 	}
 	return append([]claim.PullRequest(nil), f.prs[branch]...), nil
+}
+
+func (f *fakeTracker) PullRequest(_ context.Context, _, ref string) (claim.PullRequest, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n, err := claim.Item(ref)
+	if err != nil || f.fail != nil {
+		return claim.PullRequest{}, errors.Join(err, f.fail)
+	}
+	for _, prs := range f.prs {
+		for _, p := range prs {
+			if p.Number == n {
+				return p, nil
+			}
+		}
+	}
+	return claim.PullRequest{}, fmt.Errorf("no pull request %s", ref)
 }
 
 // Handoff records what was posted and under which lane. Replacing the lane's

@@ -638,3 +638,25 @@ func (t *Tracker) PullRequests(ctx context.Context, repo, branch string) ([]Pull
 	}
 	return prs, nil
 }
+
+// PullRequest reads the one pull request a reference names. An error is
+// unknown, as for PullRequests.
+func (t *Tracker) PullRequest(ctx context.Context, repo, ref string) (PullRequest, error) {
+	var pr PullRequest
+	slug, err := t.slug(repo)
+	if err != nil {
+		return pr, err
+	}
+	n, err := Item(ref)
+	if err != nil {
+		return pr, err
+	}
+	out, err := t.run(ctx, "pr", "view", strconv.Itoa(n), "--repo", slug, "--json", "number,state,mergedAt")
+	if err != nil {
+		return pr, fmt.Errorf("claim: read %s: %w", name(slug, "pr", n), err)
+	}
+	if err := json.Unmarshal(out, &pr); err != nil {
+		return pr, fmt.Errorf("claim: read %s: %w", name(slug, "pr", n), err)
+	}
+	return pr, nil
+}
