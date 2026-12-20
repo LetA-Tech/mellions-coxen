@@ -94,6 +94,12 @@ func TestSweepClosesOnlyWhatTheTrackerEstablishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := verdicts(dry)
+	if v := got["fx-merged"]; v.Verdict != "closable" || v.Folder != "removable" {
+		t.Errorf("dry run merged: %+v, want closable with its folder removable", v)
+	}
+	if v := got["fx-held"]; v.Verdict != "closable" || v.Folder != "kept" || !strings.Contains(v.Why, "is working inside it") {
+		t.Errorf("dry run held: %+v, want closable with its folder kept and why", v)
+	}
 	if len(got) != 5 {
 		t.Fatalf("dry run printed %d lines for 5 open lanes: %+v", len(got), dry)
 	}

@@ -176,6 +176,10 @@ type Assignment struct {
 	// TreeBranch is the branch the cut worktree was on when the lane ended,
 	// where that is not Branch: its pull requests are the lane's too.
 	TreeBranch string `json:"tree_branch,omitempty"`
+	// Tips are the commits the lane's branch and its worktree stood at when the
+	// lane ended, so the pull requests that contain them are found by commit
+	// and not only by the name a branch was pushed under.
+	Tips []string `json:"tips,omitempty"`
 	// Claimed are the pull requests the lane published a claim on, kept past
 	// the release that clears Claim.
 	Claimed []string `json:"claimed,omitempty"`
@@ -253,6 +257,9 @@ type Tracker interface {
 	PullRequests(ctx context.Context, repo, branch string) ([]claim.PullRequest, error)
 	// PullRequest reads the one pull request a reference names.
 	PullRequest(ctx context.Context, repo, ref string) (claim.PullRequest, error)
+	// PullRequestsOfCommit finds the pull requests that contain a commit, in
+	// any state, under whatever name their branch was pushed.
+	PullRequestsOfCommit(ctx context.Context, repo, sha string) ([]claim.PullRequest, error)
 	// Handoff posts lane id's handoff where both hosts read it and removes the
 	// handoff that lane posted there before. claim.ErrHandoffNotReplaced is a
 	// handoff that posted with an earlier one possibly still beside it.
@@ -357,6 +364,11 @@ type Store struct {
 	// reference into one is not a number gh can address.
 	Registers map[string]string
 	now       func() time.Time
+	// listOpen and devOf are what removing a folder reads of the host: the
+	// files processes hold, and the filesystem a file is on. Nil is the host
+	// itself; tests put others in.
+	listOpen func() ([]openPath, error)
+	devOf    func(os.FileInfo) (uint64, bool)
 }
 
 // register is where a repository records its own work, or "" where the tracker
@@ -389,6 +401,11 @@ type Runner func(dir string, args ...string) ([]byte, error)
 func NewStore(dir string) (*Store, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("assignment: no assignments root configured")
+	}
+	// Every path guard compares against absolute paths, so the root is one.
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("assignment: resolve %s: %w", dir, err)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("assignment: create %s: %w", dir, err)
@@ -1926,20 +1943,40 @@ func (s *Store) discardBranch(a *Assignment, d *Discarded) error {
 	return nil
 }
 
-// release removes the worktree, unless keepTree, and settles the assignment
-// into state.
-func (s *Store) release(a *Assignment, state string, keepTree bool) error {
-	// Read before the claim is cleared and the worktree goes.
+// noteLane records what only the claim and the worktree know, before releasing
+// the one and removing the other: the pull requests the lane claimed, the
+// branch its worktree ended on, and the commits it ended at. Remove reads them
+// to find the lane's pull requests.
+func (s *Store) noteLane(a *Assignment) {
 	if a.Claim != nil && len(a.Claim.Refs) > 0 {
 		a.Claimed = slices.Clone(a.Claim.Refs)
 	}
-	if !a.Adopted && a.Worktree != "" {
-		if out, err := s.Git(a.Worktree, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
-			if b := strings.TrimSpace(string(out)); b != a.Branch {
-				a.TreeBranch = b
+	tip := func(dir string, args ...string) {
+		if out, err := s.Git(dir, args...); err == nil {
+			if sha := strings.TrimSpace(string(out)); sha != "" && !slices.Contains(a.Tips, sha) {
+				a.Tips = append(a.Tips, sha)
 			}
 		}
 	}
+	if a.Worktree != "" {
+		tip(a.Worktree, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+		if !a.Adopted {
+			if out, err := s.Git(a.Worktree, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
+				if b := strings.TrimSpace(string(out)); b != a.Branch {
+					a.TreeBranch = b
+				}
+			}
+		}
+	}
+	if a.Source != "" && a.Branch != "" {
+		tip(a.Source, "rev-parse", "--verify", "--quiet", "refs/heads/"+a.Branch+"^{commit}")
+	}
+}
+
+// release removes the worktree, unless keepTree, and settles the assignment
+// into state.
+func (s *Store) release(a *Assignment, state string, keepTree bool) error {
+	s.noteLane(a)
 	// Before the worktree, because this is the half other machines can see: a
 	// lane that ends holding a claim leaves the issue looking taken until the
 	// claim goes stale.

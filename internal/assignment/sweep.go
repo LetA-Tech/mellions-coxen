@@ -101,11 +101,26 @@ func (s *Store) sweepFolder(ctx context.Context, id string, o SweepOptions, v *S
 	if err != nil {
 		kept = err.Error()
 	}
+	folderVerdict(v, kept, o.Apply)
+}
+
+// closableFolder says what becomes of the folder of a lane a dry run would
+// close: the answer the apply gives once the lane is closed, so the preview
+// counts every folder the apply deletes.
+func (s *Store) closableFolder(ctx context.Context, a *Assignment, o SweepOptions, v *Swept) {
+	closed := *a
+	closed.State = StateClosed
+	s.noteLane(&closed)
+	kept, _ := s.keeps(ctx, a.ID, &closed, o.PullRequests)
+	folderVerdict(v, kept, false)
+}
+
+func folderVerdict(v *Swept, kept string, apply bool) {
 	var why string
 	switch {
 	case kept != "":
 		v.Folder, why = "kept", "folder kept: "+kept
-	case o.Apply:
+	case apply:
 		v.Folder, why = "removed", "folder deleted"
 	default:
 		v.Folder, why = "removable", "nothing holds its folder"
@@ -210,6 +225,7 @@ func (s *Store) sweepOne(ctx context.Context, a *Assignment, o SweepOptions) Swe
 	}
 	if !o.Apply {
 		v.Verdict, v.Why = "closable", why
+		s.closableFolder(ctx, a, o, &v)
 		return v
 	}
 	if err := s.close(a.ID, "closed by `mellions assign sweep`: "+why); err != nil {

@@ -774,8 +774,8 @@ func assignSweep(ctx context.Context, args []string) error {
 			"each saying why; %d handed-off lane(s) kept open.\n", counts["closed"], folders["removed"], folders["kept"], held)
 		return nil
 	}
-	fmt.Printf("A dry run: %d closable, %d folder(s) `mellions assign sweep -apply` would delete, %d finished lane "+
-		"folder(s) it would keep, %d handed-off lane(s) kept open.\n", counts["closable"], folders["removable"], folders["kept"], held)
+	fmt.Printf("A dry run: %d closable; `mellions assign sweep -apply` would delete %d folder(s), those of the closable "+
+		"lanes included, and keep %d; %d handed-off lane(s) stay open.\n", counts["closable"], folders["removable"], folders["kept"], held)
 	return nil
 }
 

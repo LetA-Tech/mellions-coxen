@@ -6,12 +6,15 @@ package assignment
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LetA-Tech/mellions-coxen/internal/claim"
 )
@@ -59,6 +62,26 @@ func (l *lane) clone(t *testing.T) string {
 	c := filepath.Join(l.dir, "scratch", "clone")
 	gitIn(t, l.repo, "clone", "-q", l.remote, c)
 	return c
+}
+
+// editRecord changes the lane's record on disk, as an older version left it.
+func editRecord(t *testing.T, l *lane, edit func(map[string]any)) {
+	t.Helper()
+	p := filepath.Join(l.dir, "assignment.json")
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	edit(m)
+	raw, err = json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, p, string(raw))
 }
 
 // sleeper is a process whose working directory is dir.
@@ -177,6 +200,60 @@ func TestRemoveKeepsAFolderItMustNot(t *testing.T) {
 		{name: "pull request from a branch the worktree switched to", want: "pull request #6 is open", before: func(t *testing.T, l *lane) {
 			gitIn(t, l.a.Worktree, "checkout", "-q", "-b", "renamed-for-review")
 			l.tr.prs["renamed-for-review"] = []claim.PullRequest{{Number: 6, State: "OPEN"}}
+		}},
+		{name: "pull request opened from a name the branch was pushed under", want: "pull request #11 is open", before: func(t *testing.T, l *lane) {
+			commitIn(t, l.a.Worktree, "work.go")
+			gitIn(t, l.a.Worktree, "push", "-q", l.remote, "HEAD:review/rename")
+			l.tr.commits[gitIn(t, l.a.Worktree, "rev-parse", "HEAD")] = []claim.PullRequest{{Number: 11, State: "OPEN"}}
+		}},
+		{name: "pull request closed unmerged under a name the branch was pushed under", want: "pull request #12 closed without merging", before: func(t *testing.T, l *lane) {
+			commitIn(t, l.a.Worktree, "work.go")
+			l.tr.commits[gitIn(t, l.a.Worktree, "rev-parse", "HEAD")] = []claim.PullRequest{{Number: 12, State: "CLOSED"}}
+		}},
+		{name: "tip never pushed, an earlier commit in an open pull request", want: "pull request #13 is open", before: func(t *testing.T, l *lane) {
+			gitIn(t, l.repo, "remote", "add", "origin", l.remote)
+			commitIn(t, l.a.Worktree, "pushed.go")
+			gitIn(t, l.a.Worktree, "push", "-q", "origin", "HEAD:review/x")
+			l.tr.commits[gitIn(t, l.a.Worktree, "rev-parse", "HEAD")] = []claim.PullRequest{{Number: 13, State: "OPEN"}}
+			commitIn(t, l.a.Worktree, "local-only.go")
+		}},
+		{name: "commits whose pull requests cannot be read", want: "cannot be read: gh: HTTP 502", before: func(t *testing.T, l *lane) {
+			commitIn(t, l.a.Worktree, "work.go")
+		}, after: func(t *testing.T, l *lane) {
+			l.tr.failCommits = errors.New("gh: HTTP 502")
+		}},
+		{name: "commits that cannot be found", want: "its commits cannot be found", before: func(t *testing.T, l *lane) {
+			commitIn(t, l.a.Worktree, "work.go")
+		}, after: func(t *testing.T, l *lane) {
+			// A lane from before tips were recorded, whose branch has since gone.
+			editRecord(t, l, func(m map[string]any) { delete(m, "tips") })
+			gitIn(t, l.repo, "branch", "-q", "-D", l.a.Branch)
+		}},
+		{name: "branch deleted after close, its tip recorded", want: "pull request #15 is open", before: func(t *testing.T, l *lane) {
+			commitIn(t, l.a.Worktree, "work.go")
+			gitIn(t, l.a.Worktree, "push", "-q", l.remote, "HEAD:review/gone")
+			l.tr.commits[gitIn(t, l.a.Worktree, "rev-parse", "HEAD")] = []claim.PullRequest{{Number: 15, State: "OPEN"}}
+		}, after: func(t *testing.T, l *lane) {
+			gitIn(t, l.repo, "branch", "-q", "-D", l.a.Branch)
+		}},
+		{name: "lane closed before commits were recorded", want: "pull request #14 is open", before: func(t *testing.T, l *lane) {
+			commitIn(t, l.a.Worktree, "work.go")
+			gitIn(t, l.a.Worktree, "push", "-q", l.remote, "HEAD:review/old")
+			l.tr.commits[gitIn(t, l.a.Worktree, "rev-parse", "HEAD")] = []claim.PullRequest{{Number: 14, State: "OPEN"}}
+		}, after: func(t *testing.T, l *lane) {
+			editRecord(t, l, func(m map[string]any) {
+				delete(m, "tips")
+				delete(m, "claimed")
+				delete(m, "tree_branch")
+			})
+		}},
+		{name: "locked worktree whose path is gone", want: "the locked checkout", after: func(t *testing.T, l *lane) {
+			c, wt := l.clone(t), filepath.Join(t.TempDir(), "wt")
+			gitIn(t, c, "worktree", "add", "-q", "-b", "away", wt)
+			gitIn(t, c, "worktree", "lock", wt)
+			if err := os.RemoveAll(wt); err != nil {
+				t.Fatal(err)
+			}
 		}},
 		{name: "uncommitted change in a repository inside", want: "uncommitted changes", after: func(t *testing.T, l *lane) {
 			put(t, filepath.Join(l.clone(t), "main.go"), "package main // edited\n")
@@ -430,13 +507,18 @@ func TestSweepDeletesFinishedFolders(t *testing.T) {
 	tr.prs[held.Branch] = []claim.PullRequest{{Number: 3, State: "OPEN"}}
 
 	dry := verdicts(mustSweep(t, s, SweepOptions{PullRequests: tr.PullRequests}))
-	for id, folder := range map[string]string{"old": "removable", "held": "kept", "gone": "removable", "now": ""} {
+	// The dry run gives a lane it would close the folder verdict the apply gives
+	// it, or the preview undercounts what the apply deletes.
+	for id, folder := range map[string]string{"old": "removable", "held": "kept", "gone": "removable", "now": "removable"} {
 		if dry[id].Folder != folder {
 			t.Errorf("dry run %s: %+v, want folder %q", id, dry[id], folder)
 		}
 		if _, err := s.Get(id); err != nil {
 			t.Errorf("a dry run deleted %s: %v", id, err)
 		}
+	}
+	if v := dry["now"]; v.Verdict != "closable" || !strings.Contains(v.Why, "nothing holds its folder") {
+		t.Errorf("dry run now: %+v, want closable and its folder deleted by the apply", v)
 	}
 	got := verdicts(mustSweep(t, s, SweepOptions{Apply: true, PullRequests: tr.PullRequests}))
 	if v := got["now"]; v.Verdict != "closed" || v.Folder != "removed" {
@@ -503,5 +585,194 @@ func TestParseLsofReadsEachProcessAndItsPaths(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("entry %d: got %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+// A lane's own commits are never pushed anywhere the tracker can see: nothing
+// contains them, and the lane has none to be open.
+func TestRemoveDeletesAFolderWhoseCommitsWereNeverPushed(t *testing.T) {
+	l := newLane(t)
+	commitIn(t, l.a.Worktree, "work.go")
+	tip := gitIn(t, l.a.Worktree, "rev-parse", "HEAD")
+	l.close(t)
+	kept, err := l.s.Remove(context.Background(), "l-1", true)
+	if err != nil || kept != "" {
+		t.Fatalf("kept %q, %v; want the folder gone, nothing contains an unpushed commit", kept, err)
+	}
+	if !slices.Contains(l.tr.askedCommits, tip) {
+		t.Errorf("the tracker was never asked about the lane's tip %s; asked %v", tip, l.tr.askedCommits)
+	}
+}
+
+// A lane with no commit of its own holds only what the base holds, and the
+// pull requests of the base's commit are other lanes'.
+func TestRemoveDoesNotAskAboutACommitTheBaseHolds(t *testing.T) {
+	l := newLane(t)
+	l.tr.commits[l.a.Base] = []claim.PullRequest{{Number: 99, State: "OPEN"}}
+	l.close(t)
+	kept, err := l.s.Remove(context.Background(), "l-1", true)
+	if err != nil || kept != "" {
+		t.Fatalf("kept %q, %v; want the folder gone", kept, err)
+	}
+	if slices.Contains(l.tr.askedCommits, l.a.Base) {
+		t.Errorf("the tracker was asked about the base commit, which another lane's pull request contains")
+	}
+}
+
+// Every path guard compares absolute paths, so a store on a relative root
+// makes its root absolute, or a process working in a lane goes unseen.
+func TestANewStoreOnARelativeRootKeepsItsGuards(t *testing.T) {
+	repo := realRepo(t)
+	t.Chdir(t.TempDir())
+	s, err := NewStore("assignments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(s.Root) {
+		t.Fatalf("the root is %q, which a guard cannot compare with an absolute path", s.Root)
+	}
+	s.Tracker = newFakeTracker()
+	handedOff(t, s, "rel-1", "rates-service", repo, "done")
+	if err := s.Close("rel-1"); err != nil {
+		t.Fatal(err)
+	}
+	sleeper(t, filepath.Join(s.dir("rel-1"), "scratch"))
+	kept, err := s.Remove(context.Background(), "rel-1", true)
+	if err != nil || !strings.Contains(kept, "is working inside it") {
+		t.Errorf("kept %q, %v; want the process working in the lane's scratch seen", kept, err)
+	}
+}
+
+// A mount below the folder is deleted into: the folder stays.
+func TestRemoveKeepsAFolderWithAnotherFilesystemInside(t *testing.T) {
+	l := newLane(t)
+	l.close(t)
+	if err := os.MkdirAll(filepath.Join(l.dir, "scratch", "mnt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l.s.devOf = func(info os.FileInfo) (uint64, bool) {
+		dev, ok := deviceOf(info)
+		if info.Name() == "mnt" {
+			dev++
+		}
+		return dev, ok
+	}
+	kept, err := l.s.Remove(context.Background(), "l-1", true)
+	if err != nil || !strings.Contains(kept, "another filesystem is mounted at") || !strings.Contains(kept, filepath.Join("scratch", "mnt")+",") {
+		t.Errorf("kept %q, %v; want the mount named", kept, err)
+	}
+	if _, err := os.Stat(filepath.Join(l.dir, "assignment.json")); err != nil {
+		t.Errorf("the folder was deleted: %v", err)
+	}
+}
+
+// What the mount check compares: two directories on one filesystem agree, and
+// the device filesystem is another.
+func TestDeviceOfTellsFilesystemsApart(t *testing.T) {
+	dir := t.TempDir()
+	inner := filepath.Join(dir, "inner")
+	if err := os.Mkdir(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dev := func(p string) uint64 {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, ok := deviceOf(info)
+		if !ok {
+			t.Skip("no device numbers on this platform")
+		}
+		return d
+	}
+	if dev(dir) != dev(inner) {
+		t.Errorf("a directory and its child read as different filesystems")
+	}
+	if dev("/dev") == dev(dir) {
+		t.Skip("/dev is on the temporary directory's filesystem here")
+	}
+}
+
+// A listing that does not show this process cannot be trusted to show another.
+func TestRemoveKeepsAFolderWhenTheProcessListingCannotBeTrusted(t *testing.T) {
+	l := newLane(t)
+	l.close(t)
+	l.s.listOpen = func() ([]openPath, error) { return []openPath{{1, "init", "/"}}, nil }
+	kept, err := l.s.Remove(context.Background(), "l-1", true)
+	if err != nil || !strings.Contains(kept, "does not show this process's own working directory") {
+		t.Errorf("a listing without this process: kept %q, %v", kept, err)
+	}
+	l.s.listOpen = func() ([]openPath, error) { return nil, errors.New("lsof: killed") }
+	kept, err = l.s.Remove(context.Background(), "l-1", true)
+	if err != nil || !strings.Contains(kept, "lsof: killed") {
+		t.Errorf("a listing that failed: kept %q, %v", kept, err)
+	}
+	// The control: a listing that shows this process, and nothing inside.
+	wd, _ := os.Getwd()
+	l.s.listOpen = func() ([]openPath, error) { return []openPath{{os.Getpid(), "test", wd}}, nil }
+	kept, err = l.s.Remove(context.Background(), "l-1", true)
+	if err != nil || kept != "" {
+		t.Errorf("a listing that shows this process and nothing inside: kept %q, %v", kept, err)
+	}
+}
+
+// A worktree of an in-folder repository that is itself in the folder goes with
+// it, locked or not.
+func TestRemoveDeletesAFolderWhoseLockedWorktreeIsInsideIt(t *testing.T) {
+	l := newLane(t)
+	l.close(t)
+	c, wt := l.clone(t), filepath.Join(l.dir, "scratch", "wt")
+	gitIn(t, c, "worktree", "add", "-q", "-b", "inside", wt)
+	gitIn(t, c, "worktree", "lock", wt)
+	kept, err := l.s.Remove(context.Background(), "l-1", true)
+	if err != nil || kept != "" {
+		t.Errorf("kept %q, %v; want the folder gone with its own locked worktree", kept, err)
+	}
+}
+
+// The release a failed close left behind is retried for 24 hours; after that
+// nothing obeys the claim and the record is not needed.
+func TestRemoveDeletesAFolderWhoseStrandedClaimIsStale(t *testing.T) {
+	l := newLane(t)
+	if err := l.s.ClaimPullRequest(context.Background(), "l-1", "9"); err != nil {
+		t.Fatal(err)
+	}
+	l.tr.prs["elsewhere"] = []claim.PullRequest{{Number: 9, State: "MERGED"}}
+	l.tr.fail = errors.New("gh: HTTP 403")
+	l.close(t)
+	l.tr.fail = nil
+	kept, err := l.s.Remove(context.Background(), "l-1", false)
+	if err != nil || !strings.Contains(kept, "its claim is still on the tracker") {
+		t.Fatalf("a fresh stranded claim: kept %q, %v", kept, err)
+	}
+	l.s.now = func() time.Time { return time.Now().Add(claim.StaleAfter + time.Hour) }
+	kept, err = l.s.Remove(context.Background(), "l-1", true)
+	if err != nil || kept != "" {
+		t.Errorf("a stranded claim older than %v: kept %q, %v; want the folder gone", claim.StaleAfter, kept, err)
+	}
+}
+
+// Another user's processes are not seen, but one of yours whose files cannot be
+// read is an unknown and not an absence.
+func TestProcPathsRefusesAProcessOfYoursItCannotRead(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	root := t.TempDir()
+	put(t, filepath.Join(root, "7", "comm"), "agent\n")
+	if err := os.Chmod(filepath.Join(root, "7"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(root, "7"), 0o755) })
+	if _, err := procPaths(root); err == nil || !strings.Contains(err.Error(), "process 7") {
+		t.Errorf("procPaths read an unreadable process of this user as nothing: %v", err)
+	}
+	// A process that left while it was read is not unreadable.
+	gone := t.TempDir()
+	if err := os.Mkdir(filepath.Join(gone, "8"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := procPaths(gone); err != nil || len(got) != 0 {
+		t.Errorf("a process with nothing to read: %+v, %v", got, err)
 	}
 }

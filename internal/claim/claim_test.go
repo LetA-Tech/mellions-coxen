@@ -283,6 +283,88 @@ func TestPullRequestsReadsWhatGhSays(t *testing.T) {
 	}
 }
 
+// TestPullRequestsOfCommitReadsEveryState: a pull request is found by the
+// commit it contains, whatever name its branch was pushed under, in each state
+// gh and the REST list between them report. The commit's own list names open
+// and merged ones; only the search names one closed without merging.
+func TestPullRequestsOfCommitReadsEveryState(t *testing.T) {
+	const sha = "8f6aa2b5d4999064448f95492aeef5d9361f7552"
+	var asked []string
+	tr := &Tracker{Owner: "example-org", Host: "here", Run: func(_ context.Context, args ...string) ([]byte, error) {
+		asked = append(asked, strings.Join(args, " "))
+		if args[0] == "api" {
+			return []byte(`[{"number":11,"state":"open","merged_at":null},{"number":12,"state":"closed","merged_at":"2026-08-28T19:54:26Z"}]`), nil
+		}
+		return []byte(`[{"mergedAt":null,"number":13,"state":"CLOSED"},{"mergedAt":null,"number":11,"state":"OPEN"}]`), nil
+	}}
+	prs, err := tr.PullRequestsOfCommit(context.Background(), "mellions-coxen", sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"api repos/example-org/mellions-coxen/commits/" + sha + "/pulls?per_page=100",
+		"pr list --repo example-org/mellions-coxen --state all --search " + sha + " --json number,state,mergedAt",
+	}
+	if strings.Join(asked, "|") != strings.Join(want, "|") {
+		t.Errorf("asked gh %q, want %q", asked, want)
+	}
+	if len(prs) != 3 || prs[0].Number != 11 || prs[0].State != "OPEN" ||
+		prs[1].Number != 12 || prs[1].State != "MERGED" || prs[1].MergedAt.IsZero() ||
+		prs[2].Number != 13 || prs[2].State != "CLOSED" {
+		t.Errorf("read %+v, want #11 open, #12 merged with its time, #13 closed without merging, each once", prs)
+	}
+}
+
+// TestPullRequestsOfCommitTellsAbsentFromUnreadable: a commit the repository
+// does not have is in no pull request, and a read that failed is not that.
+func TestPullRequestsOfCommitTellsAbsentFromUnreadable(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	absent := &Tracker{Owner: "example-org", Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "api" {
+			return nil, errors.New("gh api repos/example-org/r/commits/" + sha + "/pulls: gh: No commit found for SHA: " + sha + " (HTTP 422)")
+		}
+		return []byte(`[]`), nil
+	}}
+	if prs, err := absent.PullRequestsOfCommit(context.Background(), "r", sha); err != nil || len(prs) != 0 {
+		t.Errorf("an unpushed commit: %+v, %v, want no pull requests and no error", prs, err)
+	}
+	for name, run := range map[string]Runner{
+		"the commit's list": func(_ context.Context, args ...string) ([]byte, error) {
+			if args[0] == "api" {
+				return nil, errors.New("gh api: HTTP 502")
+			}
+			return []byte(`[]`), nil
+		},
+		"the search": func(_ context.Context, args ...string) ([]byte, error) {
+			if args[0] == "api" {
+				return []byte(`[]`), nil
+			}
+			return nil, errors.New("gh pr list: HTTP 502")
+		},
+	} {
+		tr := &Tracker{Owner: "example-org", Run: run}
+		if prs, err := tr.PullRequestsOfCommit(context.Background(), "r", sha); err == nil || !strings.Contains(err.Error(), "HTTP 502") {
+			t.Errorf("%s failing: %+v, %v, want its error and not a shorter list", name, prs, err)
+		}
+	}
+	full := &Tracker{Owner: "example-org", Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "api" {
+			return []byte("[" + strings.Repeat(`{"number":1,"state":"open","merged_at":null},`, 99) + `{"number":2,"state":"open","merged_at":null}]`), nil
+		}
+		return []byte(`[]`), nil
+	}}
+	if _, err := full.PullRequestsOfCommit(context.Background(), "r", sha); err == nil {
+		t.Error("a full page was read as the whole list")
+	}
+	never := &Tracker{Owner: "example-org", Run: func(context.Context, ...string) ([]byte, error) {
+		t.Error("gh was asked about something that is not a commit")
+		return nil, nil
+	}}
+	if _, err := never.PullRequestsOfCommit(context.Background(), "r", "../../pulls"); err == nil {
+		t.Error("a path was accepted as a commit")
+	}
+}
+
 // A pull request is addressed through gh's pull-request verbs, not its issue
 // verbs. The two number spaces overlap and gh is asymmetric about it: `gh pr
 // view` refuses an issue number, but `gh issue view` answers for a pull

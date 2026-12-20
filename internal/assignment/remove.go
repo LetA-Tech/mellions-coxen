@@ -99,12 +99,12 @@ func (s *Store) keeps(ctx context.Context, id string, a *Assignment, prs PullReq
 	if why := s.unmerged(ctx, a, prs); why != "" {
 		return why, nil
 	}
-	linked, why := scan(dir, dir)
+	linked, why := s.scan(dir, dir)
 	if why != "" {
 		return why, nil
 	}
 	// Last, so as little time as possible passes between this and the delete.
-	return occupied(dir, filepath.Join(dir, filepath.Base(s.file(id))+".lock")), linked
+	return s.occupied(dir, filepath.Join(dir, filepath.Base(s.file(id))+".lock")), linked
 }
 
 // unmerged is why the tracker does not show every pull request of the lane
@@ -114,7 +114,7 @@ func (s *Store) unmerged(ctx context.Context, a *Assignment, prs PullRequests) s
 	if prs == nil {
 		return "no tracker is configured, so the state of its pull requests cannot be read"
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	unread := func(err error) string {
 		return "the state of its pull requests cannot be read: " + err.Error()
@@ -125,6 +125,22 @@ func (s *Store) unmerged(ctx context.Context, a *Assignment, prs PullRequests) s
 	}
 	if a.TreeBranch != "" {
 		more, err := prs(ctx, a.Repo, a.TreeBranch)
+		if err != nil {
+			return unread(err)
+		}
+		found = append(found, more...)
+	}
+	// A branch can be pushed under another name, and its pull request opened
+	// from that name, so the lane's commits are asked about as well.
+	commits, why := s.laneCommits(a)
+	if why != "" {
+		return why
+	}
+	for _, sha := range commits {
+		if s.Tracker == nil {
+			return unread(errors.New("no tracker is configured to read the pull requests of " + short(sha)))
+		}
+		more, err := s.Tracker.PullRequestsOfCommit(ctx, a.Repo, sha)
 		if err != nil {
 			return unread(err)
 		}
@@ -163,6 +179,81 @@ func (s *Store) unmerged(ctx context.Context, a *Assignment, prs PullRequests) s
 	return ""
 }
 
+// laneCommits are the commits to ask the tracker about: those the lane ended
+// at that carry commits of its own, and the newest of its commits that a
+// remote already has where the tip never was pushed, since a pull request
+// opened on those holds the work though not the tip. why says where they
+// cannot be found: a lane whose commits are unknown has pull requests that are
+// unknown, and that is not "none".
+func (s *Store) laneCommits(a *Assignment) (shas []string, why string) {
+	tips := slices.Clone(a.Tips)
+	if a.Source != "" {
+		for _, b := range []string{a.Branch, a.TreeBranch} {
+			if b == "" {
+				continue
+			}
+			if sha, err := probe(a.Source, "rev-parse", "--verify", "--quiet", "refs/heads/"+b+"^{commit}"); err == nil && sha != "" && !slices.Contains(tips, sha) {
+				tips = append(tips, sha)
+			}
+		}
+	}
+	if d := a.Discarded; d != nil && d.Tip != "" && !slices.Contains(tips, d.Tip) {
+		tips = append(tips, d.Tip)
+	}
+	if len(tips) == 0 || a.Source == "" {
+		return nil, "its commits cannot be found, since branch " + a.Branch + " is not in " + a.Source +
+			" and none was recorded, so the pull requests that contain them cannot be looked up"
+	}
+	unread := func(err error) ([]string, string) {
+		return nil, "its commits cannot be read, so the pull requests that contain them cannot be looked up: " + err.Error()
+	}
+	// Commits the base already holds are not the lane's own.
+	own := func(sha string) (bool, error) {
+		if a.Base == "" {
+			return true, nil
+		}
+		old, err := isAncestor(a.Source, sha, a.Base)
+		return !old, err
+	}
+	for _, tip := range tips {
+		mine, err := own(tip)
+		if err != nil {
+			return unread(err)
+		}
+		if !mine {
+			continue
+		}
+		shas = appendOnce(shas, tip)
+		edge, err := probe(a.Source, "rev-list", "--boundary", tip, "--not", "--remotes")
+		if err != nil {
+			return unread(err)
+		}
+		for _, line := range strings.Fields(edge) {
+			sha, ok := strings.CutPrefix(line, "-")
+			if !ok {
+				continue
+			}
+			if mine, err := own(sha); err != nil {
+				return unread(err)
+			} else if mine {
+				shas = appendOnce(shas, sha)
+			}
+		}
+	}
+	const most = 12
+	if len(shas) > most {
+		return nil, fmt.Sprintf("it has %d commits to look up, more than the %d read", len(shas), most)
+	}
+	return shas, ""
+}
+
+func appendOnce(list []string, s string) []string {
+	if slices.Contains(list, s) {
+		return list
+	}
+	return append(list, s)
+}
+
 // treeHolds is why removing the worktree the lane cut would destroy something
 // the folder is kept for, or "".
 func (s *Store) treeHolds(a *Assignment) string {
@@ -173,10 +264,10 @@ func (s *Store) treeHolds(a *Assignment) string {
 		return ""
 	}
 	tree := resolvePath(a.Worktree)
-	if _, why := scan(resolvePath(s.dir(a.ID)), tree); why != "" {
+	if _, why := s.scan(resolvePath(s.dir(a.ID)), tree); why != "" {
 		return why
 	}
-	return occupied(tree, "")
+	return s.occupied(tree, "")
 }
 
 // linkedTree is a worktree inside a lane's folder whose repository is outside
@@ -186,10 +277,21 @@ type linkedTree struct{ path, common string }
 // scan reads every repository under root, which is in the lane's folder dir,
 // and says why the folder must stay, or "". Symlinks are not followed: what
 // they point at is not deleted with the folder.
-func scan(dir, root string) (linked []linkedTree, why string) {
+func (s *Store) scan(dir, root string) (linked []linkedTree, why string) {
+	home, known := s.device(dir)
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		// Deleting walks into whatever is mounted below the folder, and removes
+		// that too.
+		if known && d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				if dev, ok := s.deviceOfInfo(info); ok && dev != home {
+					why = "another filesystem is mounted at " + p + ", and deleting would reach into it"
+					return fs.SkipAll
+				}
+			}
 		}
 		var repo string
 		switch {
@@ -221,6 +323,22 @@ func scan(dir, root string) (linked []linkedTree, why string) {
 		why = "it cannot all be read: " + err.Error()
 	}
 	return linked, why
+}
+
+func (s *Store) deviceOfInfo(info os.FileInfo) (uint64, bool) {
+	if s.devOf != nil {
+		return s.devOf(info)
+	}
+	return deviceOf(info)
+}
+
+// device is the filesystem a path is on.
+func (s *Store) device(path string) (uint64, bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, false
+	}
+	return s.deviceOfInfo(info)
 }
 
 // bareShaped reports whether a directory has the layout of a git directory.
@@ -378,12 +496,10 @@ func repoHolds(dir, repo string) (linked *linkedTree, why string) {
 	return nil, ""
 }
 
-// probe runs git on a repository a lane holds. The caller's GIT_ variables and
-// the repository's fsmonitor are left out, nothing is written, and git is not
-// let climb to a repository above the one asked about.
-func probe(repo string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+// gitCmd is git run on a repository a lane holds. The caller's GIT_ variables
+// and the repository's fsmonitor are left out, nothing is written, and git is
+// not let climb to a repository above the one asked about.
+func gitCmd(ctx context.Context, repo string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Dir = repo
 	for _, e := range os.Environ() {
@@ -392,12 +508,34 @@ func probe(repo string, args ...string) (string, error) {
 		}
 	}
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_CEILING_DIRECTORIES="+filepath.Dir(repo))
-	out, err := cmd.Output()
+	return cmd
+}
+
+// probe is gitCmd's trimmed output, with git's own words for a failure.
+func probe(repo string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	out, err := gitCmd(ctx, repo, args...).Output()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
 		err = errors.New(reason(string(exit.Stderr)))
 	}
 	return strings.TrimSpace(string(out)), err
+}
+
+// isAncestor reports whether commit a is b or reachable from it.
+func isAncestor(repo, a, b string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	err := gitCmd(ctx, repo, "merge-base", "--is-ancestor", a, b).Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return false, nil
+	}
+	return false, err
 }
 
 // openPath is a path a running process holds: its working directory, its
@@ -408,13 +546,18 @@ type openPath struct {
 }
 
 // occupied names a process working inside dir, or says that could not be read,
-// or is "". own is a file this process itself holds there. Another user's
-// processes are visible only to root.
-func occupied(dir, own string) string {
+// or is "". own is a file this process itself holds there. What it reads is
+// the files processes hold: another user's are visible only to root, and a
+// process of this user whose files cannot be read is an error, not an absence.
+func (s *Store) occupied(dir, own string) string {
 	unread := func(err error) string {
 		return "whether a process is working inside it cannot be read: " + err.Error()
 	}
-	paths, err := openPaths()
+	list := openPaths
+	if s.listOpen != nil {
+		list = s.listOpen
+	}
+	paths, err := list()
 	if err != nil {
 		return unread(err)
 	}
@@ -456,16 +599,39 @@ func procPaths(root string) ([]openPath, error) {
 		}
 		dir := filepath.Join(root, p.Name())
 		name, _ := os.ReadFile(filepath.Join(dir, "comm"))
+		comm := strings.TrimSpace(string(name))
+		// A process that went while it was read is gone, not unreadable; one of
+		// this user's that will not show its files may be anywhere.
+		mine := false
+		if info, err := p.Info(); err == nil {
+			uid, ok := ownerOf(info)
+			mine = ok && uid == os.Getuid()
+		}
+		unreadable := func(err error) error {
+			if mine && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("process %d (%s) is yours and its files cannot be read: %w", pid, comm, err)
+			}
+			return nil
+		}
 		links := []string{filepath.Join(dir, "cwd"), filepath.Join(dir, "exe")}
-		if fds, err := os.ReadDir(filepath.Join(dir, "fd")); err == nil {
-			for _, fd := range fds {
-				links = append(links, filepath.Join(dir, "fd", fd.Name()))
+		fds, err := os.ReadDir(filepath.Join(dir, "fd"))
+		if err != nil {
+			if err := unreadable(err); err != nil {
+				return nil, err
 			}
 		}
+		for _, fd := range fds {
+			links = append(links, filepath.Join(dir, "fd", fd.Name()))
+		}
 		for _, l := range links {
-			if target, err := os.Readlink(l); err == nil {
-				out = append(out, openPath{pid, strings.TrimSpace(string(name)), target})
+			target, err := os.Readlink(l)
+			if err != nil {
+				if err := unreadable(err); err != nil {
+					return nil, err
+				}
+				continue
 			}
+			out = append(out, openPath{pid, comm, target})
 		}
 	}
 	return out, nil

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/LetA-Tech/mellions-coxen/internal/assignment"
@@ -19,7 +20,15 @@ import (
 // tracker that answers "no pull request".
 func TestAssignCloseAbandonAndSweepDeleteTheFolder(t *testing.T) {
 	bin, home := t.TempDir(), t.TempDir()
-	gh := "#!/bin/sh\ncase \"$1 $2\" in \"pr list\") echo '[]' ;; *) echo \"unexpected: $*\" >&2; exit 1 ;; esac\n"
+	// One lane's branch has a merged pull request; everything else has none.
+	gh := "#!/bin/sh\n" +
+		"case \"$1\" in\n" +
+		"api) echo '[]' ;;\n" +
+		"pr) case \"$*\" in\n" +
+		"*\"--head mellions/later \"*) echo '[{\"number\":7,\"state\":\"MERGED\",\"mergedAt\":\"2026-08-28T19:54:26Z\"}]' ;;\n" +
+		"*) echo '[]' ;; esac ;;\n" +
+		"*) echo \"unexpected: $*\" >&2; exit 1 ;;\n" +
+		"esac\n"
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +78,32 @@ func TestAssignCloseAbandonAndSweepDeleteTheFolder(t *testing.T) {
 	if err := store.Close("earlier"); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmdAssign(ctx, []string{"sweep", "-config", cfg, "-apply"}); err != nil {
-		t.Fatalf("sweep: %v", err)
+	open("later")
+
+	// The preview counts the folder of the lane it would close as well as the
+	// one already closed, and deletes neither.
+	out := captureStdout(t, func() {
+		if err := cmdAssign(ctx, []string{"sweep", "-config", cfg}); err != nil {
+			t.Errorf("dry run: %v", err)
+		}
+	})
+	if !strings.Contains(out, "A dry run: 1 closable;") || !strings.Contains(out, "would delete 2 folder(s)") {
+		t.Errorf("the dry run's summary does not count both folders:\n%s", out)
+	}
+	for _, id := range []string{"earlier", "later"} {
+		if _, err := os.Lstat(filepath.Join(root, id)); err != nil {
+			t.Errorf("the dry run deleted %s: %v", id, err)
+		}
+	}
+
+	out = captureStdout(t, func() {
+		if err := cmdAssign(ctx, []string{"sweep", "-config", cfg, "-apply"}); err != nil {
+			t.Errorf("sweep: %v", err)
+		}
+	})
+	if !strings.Contains(out, "1 closed") || !strings.Contains(out, "2 folder(s) deleted") {
+		t.Errorf("the apply's summary: %s", out)
 	}
 	gone("earlier")
+	gone("later")
 }

@@ -226,9 +226,13 @@ must outlive the lane belongs on the issue or the pull request before it ends.
 No branch is deleted by this. The folder is kept, and the reason printed, when
 any of these holds:
 
-- a pull request of the lane (of its branch, of the branch its worktree ended
-  on, or claimed by it) is open or closed without merging, or its state cannot
-  be read, including where no tracker is configured;
+- a pull request of the lane is open or closed without merging, or its state
+  cannot be read, including where no tracker is configured. Its pull requests
+  are those of its branch, of the branch its worktree ended on, claimed by it,
+  and any that contains one of its commits under whatever name that was pushed.
+  A commit never pushed is in no pull request, so the lane's newest commit a
+  remote has is asked about as well; a lane whose commits cannot be found or
+  read is kept;
 - a repository inside it has uncommitted or untracked changes, or cannot be
   read, or a directory in it cannot be read;
 - something exists only there: a commit or stash in a clone or bare repository
@@ -236,8 +240,11 @@ any of these holds:
   branch holds, or a git bundle;
 - another checkout depends on a repository inside it, another open lane works
   from one, a worktree in it is locked, or an adopted tree lives in it;
-- a process has its working directory or an open file inside it, or that cannot
-  be established;
+- another filesystem is mounted below it;
+- a process has its working directory or an open file inside it, or the list of
+  what processes hold cannot be read: on Linux `/proc`, where a process of
+  yours whose files cannot be read counts as unknown, and on macOS `lsof`. Other
+  users' processes are not seen;
 - a failed release left its claim on the tracker less than 24 hours ago.
 
 A worktree the lane cut is left in place by `close` when it holds one of the
