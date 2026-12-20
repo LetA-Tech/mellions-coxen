@@ -41,6 +41,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -635,6 +636,92 @@ func (t *Tracker) PullRequests(ctx context.Context, repo, branch string) ([]Pull
 	var prs []PullRequest
 	if err := json.Unmarshal(out, &prs); err != nil {
 		return nil, fmt.Errorf("claim: read pull requests for %s on %s: %w", branch, slug, err)
+	}
+	return prs, nil
+}
+
+// PullRequest reads the one pull request a reference names. An error is
+// unknown, as for PullRequests.
+func (t *Tracker) PullRequest(ctx context.Context, repo, ref string) (PullRequest, error) {
+	var pr PullRequest
+	slug, err := t.slug(repo)
+	if err != nil {
+		return pr, err
+	}
+	n, err := Item(ref)
+	if err != nil {
+		return pr, err
+	}
+	out, err := t.run(ctx, "pr", "view", strconv.Itoa(n), "--repo", slug, "--json", "number,state,mergedAt")
+	if err != nil {
+		return pr, fmt.Errorf("claim: read %s: %w", name(slug, "pr", n), err)
+	}
+	if err := json.Unmarshal(out, &pr); err != nil {
+		return pr, fmt.Errorf("claim: read %s: %w", name(slug, "pr", n), err)
+	}
+	return pr, nil
+}
+
+var commitSHA = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+
+// PullRequestsOfCommit finds every pull request that contains a commit, in any
+// state, whatever name its branch was pushed under. A commit the repository
+// does not have is in no pull request, so the answer is none.
+//
+// Two reads, because neither alone is whole: the commit's own list names the
+// open and merged pull requests at once, and a search on the SHA also names the
+// ones closed without merging, though a new pull request reaches it late. An
+// error in either is an error, never a shorter list.
+func (t *Tracker) PullRequestsOfCommit(ctx context.Context, repo, sha string) ([]PullRequest, error) {
+	slug, err := t.slug(repo)
+	if err != nil {
+		return nil, err
+	}
+	if !commitSHA.MatchString(sha) {
+		return nil, fmt.Errorf("claim: %q is not a commit", sha)
+	}
+	var listed []struct {
+		Number   int        `json:"number"`
+		State    string     `json:"state"`
+		MergedAt *time.Time `json:"merged_at"`
+	}
+	const page = 100
+	out, err := t.run(ctx, "api", fmt.Sprintf("repos/%s/commits/%s/pulls?per_page=%d", slug, sha, page))
+	switch {
+	case err != nil && strings.Contains(err.Error(), "No commit found for SHA"):
+	case err != nil:
+		return nil, fmt.Errorf("claim: read the pull requests of %s on %s: %w", sha, slug, err)
+	default:
+		if err := json.Unmarshal(out, &listed); err != nil {
+			return nil, fmt.Errorf("claim: read the pull requests of %s on %s: %w", sha, slug, err)
+		}
+		if len(listed) >= page {
+			return nil, fmt.Errorf("claim: %s on %s is in %d or more pull requests, more than are read", sha, slug, page)
+		}
+	}
+	var prs []PullRequest
+	for _, l := range listed {
+		pr := PullRequest{Number: l.Number, State: "CLOSED"}
+		switch {
+		case l.MergedAt != nil:
+			pr.State, pr.MergedAt = "MERGED", *l.MergedAt
+		case l.State == "open":
+			pr.State = "OPEN"
+		}
+		prs = append(prs, pr)
+	}
+	out, err = t.run(ctx, "pr", "list", "--repo", slug, "--state", "all", "--search", sha, "--json", "number,state,mergedAt")
+	if err != nil {
+		return nil, fmt.Errorf("claim: search the pull requests of %s on %s: %w", sha, slug, err)
+	}
+	var found []PullRequest
+	if err := json.Unmarshal(out, &found); err != nil {
+		return nil, fmt.Errorf("claim: search the pull requests of %s on %s: %w", sha, slug, err)
+	}
+	for _, f := range found {
+		if !slices.ContainsFunc(prs, func(p PullRequest) bool { return p.Number == f.Number }) {
+			prs = append(prs, f)
+		}
 	}
 	return prs, nil
 }

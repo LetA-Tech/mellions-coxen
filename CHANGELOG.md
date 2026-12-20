@@ -4,6 +4,7 @@ All notable Mellions Engineer changes intended for public users are recorded her
 
 ## Unreleased
 
+- A finished assignment leaves the disk: `assign close`, `assign abandon` and `assign sweep -apply` delete its folder, record and scratch included, unless a pull request is not merged or deleting it would lose work or break a checkout or process, in which case they print why. No branch is deleted.
 - Added the `mellions-release-center` Skill: after a release event, a session finds the estate's own release-center procedure and follows it.
 - The credential-read safeguard can admit one reviewed Bash command by the sha256 of its exact bytes, against an expiring table compiled into the binary. A denied Bash command's reason now ends with its sha256, and an admission adds an audit line and never grants permission.
 

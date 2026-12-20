@@ -40,14 +40,18 @@ type Swept struct {
 	ID string
 	// Verdict is closed, closable or kept for a handed-off lane; stranded or
 	// released for a finished lane whose claim a failed release left behind;
-	// and the lane's own state where the sweep never touches it.
+	// removed, removable or kept for any other finished lane; and the lane's
+	// own state where the sweep never touches it.
 	Verdict string
 	Why     string
+	// Folder is what became of a finished lane's folder: removed, removable
+	// on a dry run, or kept. Empty for a lane that is not finished.
+	Folder string
 }
 
 // Sweep closes the handed-off lanes whose pull request the tracker says is
-// merged or closed, and says what it did, or would do, with every open lane
-// and every finished lane whose claim a failed release left on the tracker.
+// merged or closed, deletes the folders of finished lanes that nothing holds
+// (see Remove), and says what it did, or would do, with every lane.
 //
 // The session that merges a pull request is almost never the one that opened
 // the lane, so lanes were handed off and nobody closed them: continuity, the
@@ -60,8 +64,8 @@ type Swept struct {
 // request still open all keep the lane, each saying why. An active lane is
 // never closed here — the handoff is the session's act — and a blocked or
 // suspended one is resting on purpose. Closing is the ordinary close: the
-// worktree goes, the branch and the record stay, and the record says the
-// sweep did it and on what evidence.
+// worktree goes, the branch stays, and the folder goes too unless something
+// holds it.
 func (s *Store) Sweep(ctx context.Context, o SweepOptions) ([]Swept, error) {
 	all, err := s.List(true)
 	if err != nil {
@@ -72,14 +76,62 @@ func (s *Store) Sweep(ctx context.Context, o SweepOptions) ([]Swept, error) {
 		if o.Repo != "" && !strings.EqualFold(strings.TrimSpace(o.Repo), strings.TrimSpace(a.Repo)) {
 			continue
 		}
-		switch {
-		case a.State != StateClosed && a.State != StateAbandoned:
-			out = append(out, s.sweepOne(ctx, a, o))
-		case a.Claim != nil && a.Claim.Stranded != "":
-			out = append(out, s.retryRelease(a, o))
+		if a.State != StateClosed && a.State != StateAbandoned {
+			v := s.sweepOne(ctx, a, o)
+			if v.Verdict == "closed" {
+				s.sweepFolder(ctx, a.ID, o, &v)
+			}
+			out = append(out, v)
+			continue
 		}
+		v := Swept{ID: a.ID}
+		if a.Claim != nil && a.Claim.Stranded != "" {
+			v = s.retryRelease(a, o)
+		}
+		s.sweepFolder(ctx, a.ID, o, &v)
+		out = append(out, v)
 	}
 	return out, nil
+}
+
+// sweepFolder deletes a finished lane's folder, or says why it stays, and adds
+// that to the lane's line.
+func (s *Store) sweepFolder(ctx context.Context, id string, o SweepOptions, v *Swept) {
+	kept, err := s.remove(ctx, id, o.Apply, o.PullRequests)
+	if err != nil {
+		kept = err.Error()
+	}
+	folderVerdict(v, kept, o.Apply)
+}
+
+// closableFolder says what becomes of the folder of a lane a dry run would
+// close: the answer the apply gives once the lane is closed, so the preview
+// counts every folder the apply deletes.
+func (s *Store) closableFolder(ctx context.Context, a *Assignment, o SweepOptions, v *Swept) {
+	closed := *a
+	closed.State = StateClosed
+	s.noteLane(&closed)
+	kept, _ := s.keeps(ctx, a.ID, &closed, o.PullRequests)
+	folderVerdict(v, kept, false)
+}
+
+func folderVerdict(v *Swept, kept string, apply bool) {
+	var why string
+	switch {
+	case kept != "":
+		v.Folder, why = "kept", "folder kept: "+kept
+	case apply:
+		v.Folder, why = "removed", "folder deleted"
+	default:
+		v.Folder, why = "removable", "nothing holds its folder"
+	}
+	if v.Verdict == "" {
+		v.Verdict = v.Folder
+	}
+	if v.Why != "" {
+		why = v.Why + "; " + why
+	}
+	v.Why = why
 }
 
 // retryRelease withdraws again the claims a finished lane failed to release.
@@ -173,6 +225,7 @@ func (s *Store) sweepOne(ctx context.Context, a *Assignment, o SweepOptions) Swe
 	}
 	if !o.Apply {
 		v.Verdict, v.Why = "closable", why
+		s.closableFolder(ctx, a, o, &v)
 		return v
 	}
 	if err := s.close(a.ID, "closed by `mellions assign sweep`: "+why); err != nil {

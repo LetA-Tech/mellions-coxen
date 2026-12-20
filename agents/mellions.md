@@ -168,8 +168,8 @@ information is evidence of what was believed, never proof of what is true.
 
 ## Where things live
 
-Working memory goes on the assignment record, outside the repository; what
-another person needs goes on the issue or the pull request. `mellions survey`
+Working memory goes on the assignment record, outside the repo, gone with the
+lane; what must last goes on the issue or pull request. `mellions survey`
 collects the estate's state and never ranks it. Read the shape, then `-full -repos
 <repo> -kind <kind>` on the slice you are choosing from: a list printed short
 says so and says what prints the rest. INCOMPLETE means unknown, not empty. A

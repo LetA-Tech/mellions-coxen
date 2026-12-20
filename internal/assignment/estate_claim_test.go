@@ -7,6 +7,7 @@ package assignment
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -38,6 +39,13 @@ type fakeTracker struct {
 	// is what was posted, keyed by ref — the two halves a handoff travels on.
 	prs      map[string][]claim.PullRequest
 	comments map[string][]string
+	// commits is what the tracker says contains a commit, keyed by SHA: the
+	// pull requests of a branch pushed under another name. failCommits fails
+	// only that read.
+	commits     map[string][]claim.PullRequest
+	failCommits error
+	// askedCommits is every SHA PullRequestsOfCommit was asked about.
+	askedCommits []string
 	// handoffLanes is the lane id each handoff was posted under, which is what
 	// the tracker replaces a lane's earlier handoff by.
 	handoffLanes []string
@@ -54,7 +62,7 @@ type fakeTracker struct {
 func newFakeTracker() *fakeTracker {
 	return &fakeTracker{host: "here", now: time.Now, claims: map[string][]claim.Claim{},
 		prs: map[string][]claim.PullRequest{}, comments: map[string][]string{},
-		labelled: map[string]bool{}}
+		commits: map[string][]claim.PullRequest{}, labelled: map[string]bool{}}
 }
 
 // label reports whether ref carries mellions:claimed, as a peer would read it.
@@ -151,6 +159,33 @@ func (f *fakeTracker) PullRequests(_ context.Context, _, branch string) ([]claim
 	return append([]claim.PullRequest(nil), f.prs[branch]...), nil
 }
 
+func (f *fakeTracker) PullRequestsOfCommit(_ context.Context, _, sha string) ([]claim.PullRequest, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.askedCommits = append(f.askedCommits, sha)
+	if f.fail != nil || f.failCommits != nil {
+		return nil, errors.Join(f.fail, f.failCommits)
+	}
+	return append([]claim.PullRequest(nil), f.commits[sha]...), nil
+}
+
+func (f *fakeTracker) PullRequest(_ context.Context, _, ref string) (claim.PullRequest, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n, err := claim.Item(ref)
+	if err != nil || f.fail != nil {
+		return claim.PullRequest{}, errors.Join(err, f.fail)
+	}
+	for _, prs := range f.prs {
+		for _, p := range prs {
+			if p.Number == n {
+				return p, nil
+			}
+		}
+	}
+	return claim.PullRequest{}, fmt.Errorf("no pull request %s", ref)
+}
+
 // Handoff records what was posted and under which lane. Replacing the lane's
 // earlier handoff is the real tracker's, tested in internal/claim against a
 // fake gh that keeps the thread.
@@ -203,6 +238,7 @@ func newStoreT(dir string) (*Store, error) {
 		return nil, err
 	}
 	s.Tracker = newFakeTracker()
+	s.ListOpen = quietHost
 	return s, nil
 }
 

@@ -14,6 +14,9 @@
 // assignments are two directories with no shared mutable state, which is the
 // thing a previous design spent an entire subsystem preventing.
 //
+// Once the work is finished the assignment's folder is deleted, record included
+// (Store.Remove).
+//
 // The record lives OUTSIDE the target repository, under the assignments root.
 // Keeping it in the worktree — even ignored — puts the engineer's working
 // memory in `git status` during real work and invites it into a commit. What
@@ -170,6 +173,16 @@ type Assignment struct {
 	// recovery reaches for the runtime's own resume before rebuilding anything
 	// from the record.
 	Sessions []Session `json:"sessions,omitempty"`
+	// TreeBranch is the branch the cut worktree was on when the lane ended,
+	// where that is not Branch: its pull requests are the lane's too.
+	TreeBranch string `json:"tree_branch,omitempty"`
+	// Tips are the commits the lane's branch and its worktree stood at when the
+	// lane ended, so the pull requests that contain them are found by commit
+	// and not only by the name a branch was pushed under.
+	Tips []string `json:"tips,omitempty"`
+	// Claimed are the pull requests the lane published a claim on, kept past
+	// the release that clears Claim.
+	Claimed []string `json:"claimed,omitempty"`
 	// Claim is this lane's hold on the issue as it stands on the tracker.
 	// Absent on a lane with no issue; present and saying so on a lane whose
 	// claim could not be published.
@@ -242,6 +255,11 @@ type Tracker interface {
 	// PullRequests finds the lane's change set from its branch, for a lane
 	// that never recorded one.
 	PullRequests(ctx context.Context, repo, branch string) ([]claim.PullRequest, error)
+	// PullRequest reads the one pull request a reference names.
+	PullRequest(ctx context.Context, repo, ref string) (claim.PullRequest, error)
+	// PullRequestsOfCommit finds the pull requests that contain a commit, in
+	// any state, under whatever name their branch was pushed.
+	PullRequestsOfCommit(ctx context.Context, repo, sha string) ([]claim.PullRequest, error)
 	// Handoff posts lane id's handoff where both hosts read it and removes the
 	// handoff that lane posted there before. claim.ErrHandoffNotReplaced is a
 	// handoff that posted with an earlier one possibly still beside it.
@@ -346,6 +364,11 @@ type Store struct {
 	// reference into one is not a number gh can address.
 	Registers map[string]string
 	now       func() time.Time
+	// ListOpen and devOf are what removing a folder reads of the host: the
+	// files processes hold, and the filesystem a file is on. Nil is the host
+	// itself; tests put others in.
+	ListOpen func() ([]OpenFile, error)
+	devOf    func(os.FileInfo) (uint64, bool)
 }
 
 // register is where a repository records its own work, or "" where the tracker
@@ -378,6 +401,11 @@ type Runner func(dir string, args ...string) ([]byte, error)
 func NewStore(dir string) (*Store, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("assignment: no assignments root configured")
+	}
+	// Every path guard compares against absolute paths, so the root is one.
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("assignment: resolve %s: %w", dir, err)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("assignment: create %s: %w", dir, err)
@@ -924,8 +952,9 @@ func (s *Store) create(id string, o OpenOptions, ours bool) (*Assignment, error)
 	if _, err := s.Git(o.Source, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
 		s.discard(id, ours)
 		return nil, fmt.Errorf("assignment: %s cannot be opened: branch %s already exists in %s and no "+
-			"assignment holds it. Something left it behind, or somebody else is using it. Look before "+
-			"removing it: `git -C %s log --oneline %s`",
+			"assignment holds it. A finished lane's folder is deleted and its branch kept, something "+
+			"left it behind, or somebody else is using it. Open under another id or -branch, and look "+
+			"before removing it: `git -C %s log --oneline %s`",
 			id, branch, o.Source, o.Source, branch)
 	}
 
@@ -1297,6 +1326,11 @@ func (s *Store) update(id string, fn func(*Assignment) error) (*Assignment, erro
 // lane's sessions, either of which would make a lane nobody works read as
 // worked.
 func (s *Store) write(id string, reader bool, fn func(*Assignment) error) (*Assignment, error) {
+	// A lane whose folder is gone has nowhere to put the lock, and is absent
+	// rather than unlockable.
+	if _, err := os.Stat(s.dir(id)); errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
 	var out *Assignment
 	err := durable.Guard(s.file(id), func() error {
 		a, err := s.Get(id)
@@ -1776,7 +1810,12 @@ func (s *Store) Unsaved(a *Assignment) (Unsaved, error) {
 	return u, nil
 }
 
-// Close ends an assignment and removes its worktree.
+// Close ends an assignment and removes its worktree. The record stays until
+// Remove deletes the lane's folder.
+//
+// A worktree holding something removal would destroy that Unsaved does not
+// count — a repository inside it, a detached commit, a process working in it —
+// is left in place, and Remove keeps the folder for the same reason.
 //
 // Refused without a handoff, and refused while anything exists only in the
 // worktree. A worktree removed with the reasoning still in a dead session's
@@ -1809,7 +1848,7 @@ func (s *Store) close(id, note string) error {
 				"  mellions assign abandon %s -discarding \"...\"",
 				id, u, a.Worktree, id)
 		}
-		if err := s.release(a, StateClosed); err != nil {
+		if err := s.release(a, StateClosed, s.treeHolds(a) != ""); err != nil {
 			return err
 		}
 		if note != "" {
@@ -1822,10 +1861,9 @@ func (s *Store) close(id, note string) error {
 
 // Abandon ends an assignment and destroys what only its worktree holds.
 //
-// The description is required and is not a formality: it is the only record
-// that will exist of material nothing else can reproduce. Abandoning is
-// recorded as abandonment rather than as completion, because a reader deciding
-// whether the work was finished cannot tell the two apart afterwards.
+// The description is required and is not a formality: material nothing else can
+// reproduce is named before it goes. Abandoning is recorded as abandonment
+// rather than as completion, and the record lasts until Remove takes it.
 func (s *Store) Abandon(id, discarding string, unreviewed []string) error {
 	if strings.TrimSpace(discarding) == "" {
 		return errors.New("assignment: say what is being discarded. Removing a worktree is the " +
@@ -1851,7 +1889,7 @@ func (s *Store) Abandon(id, discarding string, unreviewed []string) error {
 			d.Commits, _ = strconv.Atoi(strings.TrimSpace(string(n)))
 		}
 		a.Discarded = d
-		if err := s.release(a, StateAbandoned); err != nil {
+		if err := s.release(a, StateAbandoned, false); err != nil {
 			// Abandoning destroys on purpose. A tree git will not detach is
 			// removed directly, and git's stale registration pruned.
 			if a.Worktree != "" {
@@ -1882,8 +1920,8 @@ func (s *Store) Abandon(id, discarding string, unreviewed []string) error {
 // — a change that required an independent view could not be closed and could be
 // abandoned, and the commit stayed on a branch that merged like any other.
 //
-// The tip is recorded before the branch goes, and git keeps it reachable in the
-// reflog, so this is recoverable by somebody who reads the record. That is a
+// The tip is recorded before the branch goes, and `assign abandon` prints it,
+// so git can still recover it until it prunes unreachable commits. That is a
 // narrower promise than "nothing is lost" and it is the true one.
 func (s *Store) discardBranch(a *Assignment, d *Discarded) error {
 	if a.Source == "" || a.Branch == "" || a.Adopted {
@@ -1905,13 +1943,45 @@ func (s *Store) discardBranch(a *Assignment, d *Discarded) error {
 	return nil
 }
 
-// release removes the worktree and settles the assignment into state.
-func (s *Store) release(a *Assignment, state string) error {
+// noteLane records what only the claim and the worktree know, before releasing
+// the one and removing the other: the pull requests the lane claimed, the
+// branch its worktree ended on, and the commits it ended at. Remove reads them
+// to find the lane's pull requests.
+func (s *Store) noteLane(a *Assignment) {
+	if a.Claim != nil && len(a.Claim.Refs) > 0 {
+		a.Claimed = slices.Clone(a.Claim.Refs)
+	}
+	tip := func(dir string, args ...string) {
+		if out, err := s.Git(dir, args...); err == nil {
+			if sha := strings.TrimSpace(string(out)); sha != "" && !slices.Contains(a.Tips, sha) {
+				a.Tips = append(a.Tips, sha)
+			}
+		}
+	}
+	if a.Worktree != "" {
+		tip(a.Worktree, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+		if !a.Adopted {
+			if out, err := s.Git(a.Worktree, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
+				if b := strings.TrimSpace(string(out)); b != a.Branch {
+					a.TreeBranch = b
+				}
+			}
+		}
+	}
+	if a.Source != "" && a.Branch != "" {
+		tip(a.Source, "rev-parse", "--verify", "--quiet", "refs/heads/"+a.Branch+"^{commit}")
+	}
+}
+
+// release removes the worktree, unless keepTree, and settles the assignment
+// into state.
+func (s *Store) release(a *Assignment, state string, keepTree bool) error {
+	s.noteLane(a)
 	// Before the worktree, because this is the half other machines can see: a
 	// lane that ends holding a claim leaves the issue looking taken until the
 	// claim goes stale.
 	s.releaseClaim(a)
-	if a.Adopted {
+	if a.Adopted || keepTree {
 		a.State = state
 		a.ClosedAt = s.clock()
 		return nil

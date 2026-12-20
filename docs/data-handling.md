@@ -12,7 +12,8 @@ provider, repository host, and tools determine where engineering data goes.
 Configuration chooses the work roots, assignment root, report root, partner
 and program directories. Depending on the features used, Mellions writes:
 
-- assignment records and their worktrees;
+- assignment records, scratch and worktrees, deleted once a lane is finished
+  unless a command says why its folder is kept;
 - reports, unattended-shift logs, replies, and runner state;
 - partnership and program documents;
 - session-presence and awareness-delivery records;
