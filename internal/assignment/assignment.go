@@ -1999,7 +1999,8 @@ func (a Assignment) Text(now time.Time) string {
 		// A binding naming approval authorities is a fact about this lane, as an
 		// adopted tree is: whether a plan must be approved on the issue before
 		// any change is written is its approval model's, whatever the size.
-		if authorities, model := approvalGate(a.Worktree); authorities != "" {
+		// Under merge-only the merge is the only gate before work, so none is named.
+		if authorities, model := approvalGate(a.Worktree); authorities != "" && model != "merge-only" {
 			fmt.Fprintf(&b, "- gate: .claude/repo-binding.yaml names approval authorities %s and approval_model %s — `Skill(skill: \"mellions:mellions-issue-resolution-proposal\")` before the first edit, whatever the size of the change\n", authorities, model)
 		}
 	}
