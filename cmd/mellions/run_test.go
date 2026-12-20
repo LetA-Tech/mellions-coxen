@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -102,6 +103,18 @@ func TestHeadlessRun(t *testing.T) {
 		}
 		return func() { f.Close() }
 	}
+	// releasedLater dispatches while a hold is released after 300 ms, and
+	// requires the dispatch to have waited for the release.
+	releasedLater := func(release func(), args ...string) string {
+		t.Helper()
+		began := time.Now()
+		time.AfterFunc(300*time.Millisecond, release)
+		out := sh(bin, args...)
+		if took := time.Since(began); took < 250*time.Millisecond {
+			t.Fatalf("%v returned after %v, before the held worktree was released", args, took)
+		}
+		return out
+	}
 	refuse(start(profile, first), "ANTHROPIC_API_KEY")
 	t.Setenv("ANTHROPIC_API_KEY", "secret-sentinel")
 	refuse(start(filepath.Join(root, ".claude"), first), "separate from the default")
@@ -182,8 +195,7 @@ func TestHeadlessRun(t *testing.T) {
 	if status := sh(bin, "run", "status", id); !strings.Contains(status, "Worktree still held by a process of this run") {
 		t.Fatalf("status of an ended run whose worktree is held = %q", status)
 	}
-	time.AfterFunc(300*time.Millisecond, release)
-	resumed := sh(bin, resume...)
+	resumed := releasedLater(release, resume...)
 	run = waitFor(resumed, "budget-limited", "")
 	if resumed == id || run.Resumes != id || run.Session != id || !run.Confirmed ||
 		run.ExitCode == nil || *run.ExitCode != 1 || run.Result == nil || run.Result.Cost == nil || *run.Result.Cost != 0.26 ||
@@ -215,8 +227,22 @@ func TestHeadlessRun(t *testing.T) {
 	if took < endedRunRelease || took > endedRunRelease+3*time.Second {
 		t.Fatalf("refusal for an ended run still holding the worktree took %v, want about %v", took, endedRunRelease)
 	}
-	time.AfterFunc(300*time.Millisecond, release)
-	crash := sh(bin, start(profile, write("crash.md", "crash\n", 0o600))...)
+	// Ctrl-C ends the wait for an ended run's worktree.
+	waiting := exec.Command(bin, start(profile, first)...)
+	var refused strings.Builder
+	waiting.Stdout, waiting.Stderr = &refused, &refused
+	began := time.Now()
+	if err := waiting.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	_ = waiting.Process.Signal(os.Interrupt)
+	err = waiting.Wait()
+	if took = time.Since(began); err == nil || took > endedRunRelease/2 ||
+		!strings.Contains(refused.String(), "stopped waiting for run "+noResult+" to release the worktree: context canceled") {
+		t.Fatalf("interrupted wait for run %s took %v: %v %s", noResult, took, err, refused.String())
+	}
+	crash := releasedLater(release, start(profile, write("crash.md", "crash\n", 0o600))...)
 	waitFor(crash, "running", "Claude initialized")
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -247,9 +273,9 @@ func TestHeadlessRun(t *testing.T) {
 	}
 	t.Cleanup(func() { pending.Process.Kill() })
 	deadline = time.Now().Add(5 * time.Second)
+	var stamp []byte
 	for {
-		stamp, err := os.ReadFile(run.lockPath())
-		if err != nil {
+		if stamp, err = os.ReadFile(run.lockPath()); err != nil {
 			t.Fatal(err)
 		}
 		if string(stamp) != success {
@@ -263,7 +289,12 @@ func TestHeadlessRun(t *testing.T) {
 	if status := sh(bin, "run", "status", success); strings.Contains(status, "Worktree still held") {
 		t.Fatalf("an ended run read as holding a worktree a new dispatch holds: %s", status)
 	}
-	refuse(start(profile, first), "whose record cannot be read")
+	refuse(start(profile, first), "run "+string(stamp)+" is starting (dispatch in progress)")
+	corrupt := write("runs/"+string(stamp)+".json", "{", 0o600)
+	refuse(start(profile, first), "run "+string(stamp)+", whose record cannot be read")
+	if err := os.Remove(corrupt); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(filepath.Join(root, "hold-version")); err != nil {
 		t.Fatal(err)
 	}
@@ -271,6 +302,70 @@ func TestHeadlessRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(strings.TrimSpace(printed.String()), "finished", "")
+
+	// A lock that cannot be probed does not hide an ended run's record.
+	run.ID, run.GitDir = newRunID(), first
+	if err := store.write(&run); err != nil {
+		t.Fatal(err)
+	}
+	if status := sh(bin, "run", "status", run.ID); !strings.Contains(status, run.ID+"  finished") ||
+		!strings.Contains(status, "Worktree lock state unknown: ") || !strings.Contains(status, "not a directory") {
+		t.Fatalf("status of an ended run whose lock cannot be probed = %q", status)
+	}
+}
+
+func TestLockWorktreeRecheck(t *testing.T) {
+	dir := t.TempDir()
+	store, path := runStore(dir), filepath.Join(dir, "mellions-run.lock")
+	holder := newRunID()
+	if err := os.WriteFile(path, []byte(holder), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probe, err := os.Open(path)
+	if err == nil {
+		err = syscall.Flock(int(probe.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	if err == nil {
+		err = syscall.Mkfifo(store.path(holder), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The holder's record is served once the dispatch has found the lock held,
+	// and the probe releases the lock before serving it.
+	go func() {
+		record, err := os.OpenFile(store.path(holder), os.O_WRONLY, 0)
+		probe.Close()
+		if err == nil {
+			fmt.Fprintf(record, `{"id":%q,"session_id":%q}`, holder, holder)
+			record.Close()
+		}
+	}()
+	lock, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	id := newRunID()
+	if err := lockWorktree(context.Background(), store, lock, id); err != nil {
+		t.Fatalf("a brief hold by a run that has not ended was refused: %v", err)
+	}
+	if stamp, err := os.ReadFile(path); err != nil || string(stamp) != id {
+		t.Fatalf("lock stamp = %q, %v, want %s", stamp, err, id)
+	}
+
+	other, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := lock.WriteAt([]byte("not a run ID"), 0); err != nil {
+		t.Fatal(err)
+	}
+	err = lockWorktree(context.Background(), store, other, newRunID())
+	if err == nil || err.Error() != "this worktree already has a Mellions run in flight" {
+		t.Fatalf("a holder the lock does not name = %v", err)
+	}
 }
 
 const claudeRunFixture = `#!/bin/sh

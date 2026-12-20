@@ -54,9 +54,10 @@ starts a new API invocation with its own budget and a new run ID.
 
 Watch returns when the run's record ends. The worktree can stay held briefly
 after that, while the supervisor exits or while a process the run started is
-still running; status then reports the worktree as still held. Start and
-resume wait up to 5 seconds for an ended run to release the worktree. A
-refusal names the run that holds it.
+still running; status then reports the worktree as still held, or its lock
+state as unknown when the lock cannot be read. Start and resume wait up to 5
+seconds for an ended run to release the worktree, and Ctrl-C ends the wait.
+When the lock records the run holding the worktree, a refusal names that run.
 
 Claude loads the profile and project settings, hooks, skills and MCP
 configuration. Native allow, deny and sandbox rules apply. The launcher

@@ -80,11 +80,8 @@ func dispatchRun(ctx context.Context, cfg *Config, store runStore, run *nativeRu
 		return err
 	}
 	defer lock.Close()
-	if err := lockWorktree(store, lock); err != nil {
-		return err
-	}
 	run.ID = newRunID()
-	if _, err := lock.WriteAt([]byte(run.ID), 0); err != nil {
+	if err := lockWorktree(ctx, store, lock, run.ID); err != nil {
 		return err
 	}
 	for _, session := range cfg.presences().Live() {
@@ -139,13 +136,19 @@ func dispatchRun(ctx context.Context, cfg *Config, store runStore, run *nativeRu
 // ended to release the worktree lock.
 const endedRunRelease = 5 * time.Second
 
-// lockWorktree takes the worktree lock. The run stamped in the lock file names
-// the holder: a holder whose run has ended is waited for, any other is refused.
-func lockWorktree(store runStore, lock *os.File) error {
+// lockWorktree takes the worktree lock and stamps it with id. The stamp names
+// the holder: a holder whose run has ended is waited for, a holder whose run
+// has not ended is checked once more before a refusal, and any other is refused.
+func lockWorktree(ctx context.Context, store runStore, lock *os.File, id string) error {
 	const inFlight = "this worktree already has a Mellions run in flight"
 	deadline := time.Now().Add(endedRunRelease)
+	rechecked := false
 	for {
 		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			_, err = lock.WriteAt([]byte(id), 0)
+			return err
+		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			return err
 		}
@@ -154,17 +157,28 @@ func lockWorktree(store runStore, lock *os.File) error {
 			return errors.New(inFlight)
 		}
 		holder, err := store.read(string(stamp))
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s: run %s is starting (dispatch in progress)", inFlight, stamp)
+		}
 		if err != nil {
 			return fmt.Errorf("%s: run %s, whose record cannot be read: %w", inFlight, stamp, err)
 		}
+		pause := 50 * time.Millisecond
 		if holder.Ended.IsZero() {
-			return fmt.Errorf("%s: run %s is %s", inFlight, holder.ID, holder.state(true))
-		}
-		if time.Now().After(deadline) {
+			// Status, list and watch take the lock briefly to probe a run.
+			if rechecked {
+				return fmt.Errorf("%s: run %s is %s", inFlight, holder.ID, holder.state(true))
+			}
+			rechecked, pause = true, 20*time.Millisecond
+		} else if time.Now().After(deadline) {
 			return fmt.Errorf("%s: run %s ended (%s), but a process it started still holds the worktree",
 				inFlight, holder.ID, holder.state(false))
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s: stopped waiting for run %s to release the worktree: %w", inFlight, holder.ID, ctx.Err())
+		case <-time.After(pause):
+		}
 	}
 }
 
