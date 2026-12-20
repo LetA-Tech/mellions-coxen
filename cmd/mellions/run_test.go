@@ -121,11 +121,19 @@ func TestHeadlessRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got == state && (activity == "" || activity == run.Activity) {
+			// The supervisor writes the final record before it releases the worktree
+			// lock, so an ended run is waited for until the next start can take it.
+			held := false
+			if got == state && !run.Ended.IsZero() {
+				if held, err = run.holdsLock(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got == state && !held && (activity == "" || activity == run.Activity) {
 				return run
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("run %s wanted %q %q, got %q %+v", id, state, activity, got, run)
+				t.Fatalf("run %s wanted %q %q, got %q (lock held %v) %+v", id, state, activity, got, held, run)
 			}
 			time.Sleep(20 * time.Millisecond)
 		}

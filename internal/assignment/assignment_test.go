@@ -840,7 +840,7 @@ func TestAnActiveLaneNamesItsMethodAtTheMoment(t *testing.T) {
 // change as much as a large one; a size-conditioned hint lets a small lane
 // commit first. The binding is read from the lane's own tree, so the record
 // states it as a fact and names the proposal method; a lane whose tree
-// declares no authorities says nothing about a gate.
+// declares no authorities, or declares merge-only, says nothing about a gate.
 func TestALaneUnderApprovalAuthoritiesNamesTheProposalGate(t *testing.T) {
 	_, a := opened(t)
 	if got := a.Text(time.Now()); strings.Contains(got, "- gate:") {
@@ -853,6 +853,7 @@ func TestALaneUnderApprovalAuthoritiesNamesTheProposalGate(t *testing.T) {
 	for _, c := range []struct{ yaml, want string }{
 		{"repo: x\napproval_authorities: [Lucas, Antony]\n", "approval authorities [Lucas, Antony] and approval_model not declared"},
 		{"approval_authorities: [Lucas]\nworkflow:\n  approval_model: merge-gate\n", "approval authorities [Lucas] and approval_model merge-gate"},
+		{"approval_authorities: [Lucas]\nworkflow:\n  approval_model: pre-proposal\n", "approval authorities [Lucas] and approval_model pre-proposal"},
 	} {
 		if err := os.WriteFile(binding, []byte(c.yaml), 0o644); err != nil {
 			t.Fatal(err)
@@ -869,5 +870,11 @@ func TestALaneUnderApprovalAuthoritiesNamesTheProposalGate(t *testing.T) {
 	}
 	if got := a.Text(time.Now()); strings.Contains(got, "- gate:") {
 		t.Errorf("a binding with no approval authorities names a gate:\n%s", got)
+	}
+	if err := os.WriteFile(binding, []byte("approval_authorities: [Lucas]\nworkflow:\n  approval_model: merge-only\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Text(time.Now()); strings.Contains(got, "- gate:") {
+		t.Errorf("a merge-only binding names a pre-edit gate:\n%s", got)
 	}
 }
