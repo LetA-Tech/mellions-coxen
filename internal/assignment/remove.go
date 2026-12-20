@@ -624,8 +624,8 @@ func procPaths(root string) ([]OpenFile, error) {
 			mine = ok && uid == os.Getuid()
 		}
 		refuse := func(err error) {
-			if mine && !selfHardened[comm] && !errors.Is(err, fs.ErrNotExist) && refused == nil {
-				refused = fmt.Errorf("process %d (%s) is yours and its files cannot be read: %w", pid, comm, err)
+			if mine && !selfHardened[comm] && !errors.Is(err, fs.ErrNotExist) {
+				refused = errors.Join(refused, fmt.Errorf("process %d (%s) is yours and its files cannot be read: %w", pid, comm, err))
 			}
 		}
 		links := []string{filepath.Join(dir, "cwd"), filepath.Join(dir, "exe")}

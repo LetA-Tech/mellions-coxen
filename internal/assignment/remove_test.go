@@ -745,6 +745,30 @@ func TestRemoveKeepsAFolderWhenTheProcessListingCannotBeTrusted(t *testing.T) {
 	}
 }
 
+// The lock this process holds while it removes a folder is not an occupant;
+// the same lock held by another process, waiting to write the record, is.
+func TestRemoveIgnoresTheLockThisProcessHolds(t *testing.T) {
+	l := newLane(t)
+	l.close(t)
+	lock := filepath.Join(resolvePath(l.dir), "assignment.json.lock")
+	l.s.ListOpen = func() ([]OpenFile, error) {
+		paths, _ := quietHost()
+		return append(paths, OpenFile{os.Getpid(), "test", lock}), nil
+	}
+	kept, err := l.s.Remove(context.Background(), "l-1", false)
+	if err != nil || kept != "" {
+		t.Fatalf("with this process holding the lock: kept %q, %v; want nothing holding the folder", kept, err)
+	}
+	l.s.ListOpen = func() ([]OpenFile, error) {
+		paths, _ := quietHost()
+		return append(paths, OpenFile{os.Getpid() + 1, "mellions", lock}), nil
+	}
+	kept, err = l.s.Remove(context.Background(), "l-1", false)
+	if err != nil || !strings.Contains(kept, "is working inside it") {
+		t.Errorf("with another process holding the lock: kept %q, %v; want it counted", kept, err)
+	}
+}
+
 // A worktree of an in-folder repository that is itself in the folder goes with
 // it, locked or not.
 func TestRemoveDeletesAFolderWhoseLockedWorktreeIsInsideIt(t *testing.T) {
@@ -805,7 +829,7 @@ func TestProcPathsRefusesAProcessOfYoursItCannotRead(t *testing.T) {
 	}
 	got, err := procPaths(root)
 	if err == nil || !strings.Contains(err.Error(), "process 7 (codex)") {
-		t.Errorf("an unreadable agent of this user read as nothing: %v", err)
+		t.Fatalf("an unreadable agent of this user read as nothing: %v", err)
 	}
 	if strings.Contains(err.Error(), "process 8") || strings.Contains(err.Error(), "process 9") {
 		t.Errorf("a daemon known to refuse inspection was treated as unknown: %v", err)
