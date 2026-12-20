@@ -74,12 +74,33 @@ func TestHeadlessRun(t *testing.T) {
 	start := func(path, prompt string) []string {
 		return []string{"run", "start", "--worktree", tree, "--profile", path, "--prompt", prompt, "--budget", "0.25"}
 	}
-	refuse := func(args []string, hint string) {
+	refuse := func(args []string, hint string) time.Duration {
 		t.Helper()
+		began := time.Now()
 		out, err := exec.Command(bin, args...).CombinedOutput()
 		if err == nil || !strings.Contains(string(out), hint) {
 			t.Fatalf("wanted refusal %q, got %v %s", hint, err, out)
 		}
+		return time.Since(began)
+	}
+	refuseRunning := func(args []string, holder string) {
+		t.Helper()
+		took := refuse(args, "this worktree already has a Mellions run in flight: run "+holder+" is running")
+		if took >= endedRunRelease/2 {
+			t.Fatalf("refusal for running run %s took %v", holder, took)
+		}
+	}
+	// A second open file description holds the flock as a process of the run would.
+	hold := func(run nativeRun) (release func()) {
+		t.Helper()
+		f, err := os.Open(run.lockPath())
+		if err == nil {
+			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() { f.Close() }
 	}
 	refuse(start(profile, first), "ANTHROPIC_API_KEY")
 	t.Setenv("ANTHROPIC_API_KEY", "secret-sentinel")
@@ -147,8 +168,8 @@ func TestHeadlessRun(t *testing.T) {
 		t.Fatalf("run list = %q", out)
 	}
 	resume := []string{"run", "resume", id, "--prompt", next, "--budget", "0.25"}
-	refuse(start(profile, first), "already has a Mellions run")
-	refuse(resume, "already has a Mellions run")
+	refuseRunning(start(profile, first), id)
+	refuseRunning(resume, id)
 	if err := syscall.Kill(run.PID, syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +178,11 @@ func TestHeadlessRun(t *testing.T) {
 		t.Fatalf("interrupted run = %+v", run)
 	}
 
+	release := hold(run)
+	if status := sh(bin, "run", "status", id); !strings.Contains(status, "Worktree still held by a process of this run") {
+		t.Fatalf("status of an ended run whose worktree is held = %q", status)
+	}
+	time.AfterFunc(300*time.Millisecond, release)
 	resumed := sh(bin, resume...)
 	run = waitFor(resumed, "budget-limited", "")
 	if resumed == id || run.Resumes != id || run.Session != id || !run.Confirmed ||
@@ -169,7 +195,8 @@ func TestHeadlessRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw)+status, "secret-sentinel") || !strings.Contains(status, "exit 1") {
+	if strings.Contains(string(raw)+status, "secret-sentinel") || !strings.Contains(status, "exit 1") ||
+		strings.Contains(status, "Worktree still held") {
 		t.Fatalf("unexpected run metadata: %s", status)
 	}
 	if info, err := os.Stat(store.path(resumed)); err != nil || info.Mode().Perm() != 0o600 {
@@ -182,6 +209,13 @@ func TestHeadlessRun(t *testing.T) {
 		t.Fatalf("Claude exit without a result = %+v", run)
 	}
 
+	release = hold(run)
+	took := refuse(start(profile, first), "this worktree already has a Mellions run in flight: run "+noResult+
+		" ended (interrupted), but a process it started still holds the worktree")
+	if took < endedRunRelease || took > endedRunRelease+3*time.Second {
+		t.Fatalf("refusal for an ended run still holding the worktree took %v, want about %v", took, endedRunRelease)
+	}
+	time.AfterFunc(300*time.Millisecond, release)
 	crash := sh(bin, start(profile, write("crash.md", "crash\n", 0o600))...)
 	waitFor(crash, "running", "Claude initialized")
 	deadline := time.Now().Add(5 * time.Second)
@@ -194,20 +228,57 @@ func TestHeadlessRun(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	refuse(start(profile, first), "already has a Mellions run")
+	refuseRunning(start(profile, first), crash)
 	write("release-crashed-child", "", 0o600)
 	if run := waitFor(crash, "interrupted", ""); run.ExitCode != nil || !run.Ended.IsZero() {
 		t.Fatalf("supervisor crash fabricated an outcome: %+v", run)
 	}
 
 	success := sh(bin, start(profile, write("success.md", "success\n", 0o600))...)
-	waitFor(success, "finished", "")
+	run = waitFor(success, "finished", "")
+
+	// A dispatch stamps the lock as it takes it, before its slower checks.
+	write("hold-version", "", 0o600)
+	pending := exec.Command(bin, start(profile, write("again.md", "success\n", 0o600))...)
+	var printed strings.Builder
+	pending.Stdout = &printed
+	if err := pending.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pending.Process.Kill() })
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		stamp, err := os.ReadFile(run.lockPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(stamp) != success {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a dispatch holding the worktree left the previous run's stamp in the lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if status := sh(bin, "run", "status", success); strings.Contains(status, "Worktree still held") {
+		t.Fatalf("an ended run read as holding a worktree a new dispatch holds: %s", status)
+	}
+	refuse(start(profile, first), "whose record cannot be read")
+	if err := os.Remove(filepath.Join(root, "hold-version")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pending.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(strings.TrimSpace(printed.String()), "finished", "")
 }
 
 const claudeRunFixture = `#!/bin/sh
 set -eu
 case "$1" in
-    --version) printf '%s\n' '2.1.332 (Claude Code)'; exit ;;
+    --version)
+        while [ -e "$RUN_TEST_DIR/hold-version" ]; do sleep 0.05; done
+        printf '%s\n' '2.1.332 (Claude Code)'; exit ;;
     auth)
         [ "$2 $3" = "status --json" ]
         if [ "$CLAUDE_CONFIG_DIR" = "$RUN_TEST_PROFILE" ]; then

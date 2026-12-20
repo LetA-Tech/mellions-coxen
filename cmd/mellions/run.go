@@ -105,6 +105,12 @@ func observeRun(ctx context.Context, store runStore, id string, watch bool) erro
 			return err
 		}
 		if !watch {
+			held := false
+			if !run.Ended.IsZero() {
+				if held, err = run.holdsLock(); err != nil {
+					return err
+				}
+			}
 			fmt.Println(run.summary(state))
 			fmt.Printf("Claude version %s | profile %q | instruction %q | estimated budget $%s\n",
 				run.Version, run.Profile, run.Prompt, strconv.FormatFloat(run.Budget, 'f', -1, 64))
@@ -115,6 +121,9 @@ func observeRun(ctx context.Context, store runStore, id string, watch bool) erro
 			}
 			if !run.Ended.IsZero() {
 				fmt.Printf("Process outcome %s | ended %s\n", run.outcome(), run.Ended.Format(time.RFC3339))
+				if held {
+					fmt.Println("Worktree still held by a process of this run")
+				}
 			} else if state == "running" {
 				fmt.Printf("Claude PID %d\n", run.PID)
 			} else if state == "interrupted" {

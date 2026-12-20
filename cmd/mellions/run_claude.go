@@ -80,10 +80,11 @@ func dispatchRun(ctx context.Context, cfg *Config, store runStore, run *nativeRu
 		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return errors.New("this worktree already has a Mellions run in flight")
-		}
+	if err := lockWorktree(store, lock); err != nil {
+		return err
+	}
+	run.ID = newRunID()
+	if _, err := lock.WriteAt([]byte(run.ID), 0); err != nil {
 		return err
 	}
 	for _, session := range cfg.presences().Live() {
@@ -109,16 +110,12 @@ func dispatchRun(ctx context.Context, cfg *Config, store runStore, run *nativeRu
 	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
 		return errors.New("the Mellions runs directory must be private (mode 0700)")
 	}
-	run.ID = newRunID()
 	if run.Session == "" {
 		run.Session = run.ID
 	}
 	run.Billing = "api-key"
 	run.Started = time.Now().UTC()
 	run.ActivityAt, run.Activity = run.Started, "dispatch accepted"
-	if _, err := lock.WriteAt([]byte(run.ID), 0); err != nil {
-		return err
-	}
 	if err := store.write(run); err != nil {
 		return err
 	}
@@ -136,6 +133,39 @@ func dispatchRun(ctx context.Context, cfg *Config, store runStore, run *nativeRu
 	run.Ended = time.Now().UTC()
 	run.Problem = "could not start the detached supervisor"
 	return errors.Join(fmt.Errorf("run %s: %w", run.ID, err), store.write(run))
+}
+
+// endedRunRelease bounds how long a dispatch waits for a run whose record has
+// ended to release the worktree lock.
+const endedRunRelease = 5 * time.Second
+
+// lockWorktree takes the worktree lock. The run stamped in the lock file names
+// the holder: a holder whose run has ended is waited for, any other is refused.
+func lockWorktree(store runStore, lock *os.File) error {
+	const inFlight = "this worktree already has a Mellions run in flight"
+	deadline := time.Now().Add(endedRunRelease)
+	for {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return err
+		}
+		stamp := make([]byte, 36)
+		if _, err := lock.ReadAt(stamp, 0); err != nil || !runID.Match(stamp) {
+			return errors.New(inFlight)
+		}
+		holder, err := store.read(string(stamp))
+		if err != nil {
+			return fmt.Errorf("%s: run %s, whose record cannot be read: %w", inFlight, stamp, err)
+		}
+		if holder.Ended.IsZero() {
+			return fmt.Errorf("%s: run %s is %s", inFlight, holder.ID, holder.state(true))
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s: run %s ended (%s), but a process it started still holds the worktree",
+				inFlight, holder.ID, holder.state(false))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func runDir(path string) (string, error) {

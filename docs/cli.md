@@ -52,6 +52,12 @@ leaves Claude working in the selected worktree. Ctrl-C ends a watch. Resume
 uses the recorded worktree, Claude profile and exact native session ID. It
 starts a new API invocation with its own budget and a new run ID.
 
+Watch returns when the run's record ends. The worktree can stay held briefly
+after that, while the supervisor exits or while a process the run started is
+still running; status then reports the worktree as still held. Start and
+resume wait up to 5 seconds for an ended run to release the worktree. A
+refusal names the run that holds it.
+
 Claude loads the profile and project settings, hooks, skills and MCP
 configuration. Native allow, deny and sandbox rules apply. The launcher
 disables permission bypass and denies requests that require a person. Mellions
