@@ -7,6 +7,8 @@
 # is sent as it is written, so nothing downstream can unprint it and the remedy
 # after the fact is a rotation. Hence a denial rather than a warning, and hence
 # fail-closed — a command shape the check cannot prove non-printing is refused.
+# The one exception is a Bash command whose exact sha256 has an unexpired entry
+# in the binary's table; it gets an audit line and no permission decision.
 #
 # Without the binary this hook is silent, which every session-start hook says
 # out loud at the top of the session. MELLIONS_SECRET_CHECK=off silences it,

@@ -220,6 +220,10 @@ func TestAntigravityPreToolUseGuardsAndFailureModes(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A live exact-hash entry for cat .env must not reach this adapter, which has
+	// no audit channel: "secret run_command" still denies.
+	secretTable(t, beforeExpiry, entryFor("cat .env", "2026-12-19"))
+
 	cases := []struct {
 		name    string
 		payload string

@@ -195,7 +195,9 @@ const usage = `mellions — the second engineer's deterministic surface
   mellions secret-check
         The same check as a PreToolUse decision: reads a payload on stdin and
         denies a Bash, Read, Grep or NotebookRead call that would put a
-        credential in the transcript. Silence otherwise.
+        credential in the transcript. Silence otherwise, except a Bash command
+        with an exact, unexpired table entry, which gets an audit line and no
+        permission decision.
         hooks/secret-check.sh is what calls it, and MELLIONS_SECRET_CHECK=off
         — in the session environment, not as an inline prefix — silences it.
 

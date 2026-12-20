@@ -5,6 +5,7 @@ All notable Mellions Engineer changes intended for public users are recorded her
 ## Unreleased
 
 - Added the `mellions-release-center` Skill: after a release event, a session finds the estate's own release-center procedure and follows it.
+- The credential-read safeguard can admit one reviewed Bash command by the sha256 of its exact bytes, against an expiring table compiled into the binary that ships empty. A denied Bash command's reason now ends with its sha256, and an admission adds an audit line and never grants permission.
 
 ## 0.1.0 — 2026-09-03
 
