@@ -485,3 +485,23 @@ func TestProcPathsReadsWorkingDirectoriesAndOpenFiles(t *testing.T) {
 		}
 	}
 }
+
+// A real `lsof -n -P -l -w -F pcn` listing from macOS, paths changed: a process
+// opens with p and c, then each file it holds is an f line and an n line.
+func TestParseLsofReadsEachProcessAndItsPaths(t *testing.T) {
+	raw := "p71833\nczsh\nfcwd\nn/private/tmp\nftxt\nn/bin/zsh\nf1\nn/private/tmp/lane/scratch/gate.log\n" +
+		"p42\ncmake\nfcwd\nn/lane dir/tree\n"
+	want := []openPath{
+		{71833, "zsh", "/private/tmp"}, {71833, "zsh", "/bin/zsh"},
+		{71833, "zsh", "/private/tmp/lane/scratch/gate.log"}, {42, "make", "/lane dir/tree"},
+	}
+	got := parseLsof([]byte(raw))
+	if len(got) != len(want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("entry %d: got %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}

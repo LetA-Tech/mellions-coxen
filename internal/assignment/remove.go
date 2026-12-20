@@ -484,6 +484,12 @@ func lsofPaths() ([]openPath, error) {
 	if len(raw) == 0 || ctx.Err() != nil {
 		return nil, fmt.Errorf("lsof: %v", errors.Join(err, ctx.Err()))
 	}
+	return parseLsof(raw), nil
+}
+
+// parseLsof reads `lsof -F pcn`: a p line starts a process, a c line names it,
+// and each n line is a path it holds.
+func parseLsof(raw []byte) []openPath {
 	var out []openPath
 	var cur openPath
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -500,7 +506,7 @@ func lsofPaths() ([]openPath, error) {
 			out = append(out, cur)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // deleteFolder removes a lane's folder, record last, so an interrupted removal
