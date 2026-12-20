@@ -150,5 +150,5 @@ host, or a hypothesis worth separating from everything else. Name
 Close when the objective is met, or when the work has moved somewhere a fresh
 session would serve better than this one's accumulated context.
 
-Record what was learned before closing. The session's context dies with it; your
-record is what survives.
+Record what was learned before closing. The session's context dies with it; what
+is on the issue or PR survives.

@@ -39,9 +39,9 @@ func cmdAssign(ctx context.Context, args []string) error {
 	case "claim":
 		return assignClaim(ctx, args[1:])
 	case "close":
-		return assignClose(args[1:])
+		return assignClose(ctx, args[1:])
 	case "abandon":
-		return assignAbandon(args[1:])
+		return assignAbandon(ctx, args[1:])
 	case "reopen":
 		return assignReopen(args[1:])
 	case "sweep":
@@ -51,7 +51,8 @@ func cmdAssign(ctx context.Context, args []string) error {
 			"mellions assign list [-all] | get <id> | record <id> <text> [-kind found|hypothesis|next|note]\n" +
 			"mellions assign claim <id> -pr N            # this lane holds that change set; a peer reads the claim before merging\n" +
 			"mellions assign handoff <id> [-file f|-] | reopen <id> | close <id> | abandon <id> -discarding \"...\"\n" +
-			"mellions assign sweep [-repo R] [-apply]   # close the handed-off lanes whose pull request is merged or closed; retry a claim release that failed\n" +
+			"mellions assign sweep [-repo R] [-apply]   # close the handed-off lanes whose pull request is merged or closed, delete finished lanes' folders, retry a failed claim release\n" +
+			"close, abandon and sweep -apply delete a finished lane's folder, record and scratch included, unless they print why it is kept.\n" +
 			"Each verb takes -h for its flags.")
 		return nil
 	// Older verbs, kept so a session following an older method is told what
@@ -78,6 +79,9 @@ func cmdAssign(ctx context.Context, args []string) error {
 // nothing, which is how one wrong guess becomes four.
 const assignVerbs = "open, list, get, record, claim, handoff, reopen, close, abandon, sweep"
 
+// storeHook adjusts every store the assign verbs open. Tests set it.
+var storeHook func(*assignment.Store)
+
 func assignStore(cfgPath string) (*assignment.Store, *Config, error) {
 	cfg, err := loadConfig(cfgPath)
 	if err != nil {
@@ -95,6 +99,9 @@ func assignStore(cfgPath string) (*assignment.Store, *Config, error) {
 		s.Tracker = claim.NewTracker(cfg.Owner)
 	}
 	s.Registers = cfg.workRegisters()
+	if storeHook != nil {
+		storeHook(s)
+	}
 	return s, cfg, nil
 }
 
@@ -286,7 +293,7 @@ func assignID(flagID string, rest []string) (string, []string) {
 func assignList(args []string) error {
 	fs := newFlagSet("assign list", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "config file")
-	all := fs.Bool("all", false, "include closed and abandoned assignments")
+	all := fs.Bool("all", false, "include closed and abandoned assignments whose folder is kept")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -568,7 +575,7 @@ mellions-self-learning Skill is the method. If a Skill you used changed
 recently (git log -3 -- skills/<name>, where the Mellions checkout is), you were its
 held-out test: say whether the change changed what you did.`
 
-func assignClose(args []string) error {
+func assignClose(ctx context.Context, args []string) error {
 	fs := newFlagSet("assign close", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "config file")
 	idFlag := fs.String("id", "", "short assignment id; the first argument does the same")
@@ -587,15 +594,39 @@ func assignClose(args []string) error {
 	if err := store.Close(id); err != nil {
 		return err
 	}
-	if done, err := store.Get(id); err == nil && done.Adopted {
+	done, err := store.Get(id)
+	if err != nil {
+		return err
+	}
+	_, statErr := os.Stat(done.Worktree)
+	switch {
+	case done.Adopted:
 		fmt.Printf("%s closed; its adopted worktree %s and branch %s are left in place.\n", id, done.Worktree, done.Branch)
+	case statErr == nil:
+		fmt.Printf("%s closed; its worktree %s is left in place and its branch kept.\n", id, done.Worktree)
+	default:
+		fmt.Printf("%s closed; its worktree is removed and its branch kept.\n", id)
+	}
+	return removeFinished(ctx, store, id)
+}
+
+// removeFinished deletes a finished lane's folder and says so, or says why it
+// stays.
+func removeFinished(ctx context.Context, store *assignment.Store, id string) error {
+	kept, err := store.Remove(ctx, id, true)
+	if err != nil {
+		return fmt.Errorf("%s is finished, but its folder was not deleted: %w", id, err)
+	}
+	dir := filepath.Join(store.Root, id)
+	if kept != "" {
+		fmt.Printf("Its folder %s is kept: %s.\nOnce that no longer holds, `mellions assign sweep -apply` deletes it.\n", dir, kept)
 		return nil
 	}
-	fmt.Printf("%s closed; its worktree is removed and its branch kept.\n", id)
+	fmt.Printf("Its folder %s is deleted, record and scratch included.\n", dir)
 	return nil
 }
 
-func assignAbandon(args []string) error {
+func assignAbandon(ctx context.Context, args []string) error {
 	fs := newFlagSet("assign abandon", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "config file")
 	discarding := fs.String("discarding", "", "what is being thrown away, and why it is acceptable to lose")
@@ -617,12 +648,16 @@ func assignAbandon(args []string) error {
 		return err
 	}
 	u, uerr := store.Unsaved(a)
-	if err := store.Abandon(id, *discarding, nil); err != nil {
-		fmt.Fprintf(os.Stderr, "mellions: %v\n", err)
-	}
+	abandonErr := store.Abandon(id, *discarding, nil)
 	done, err := store.Get(id)
 	if err != nil {
-		return err
+		return errors.Join(abandonErr, err)
+	}
+	if done.State != assignment.StateAbandoned {
+		return abandonErr
+	}
+	if abandonErr != nil {
+		fmt.Fprintf(os.Stderr, "mellions: %v\n", abandonErr)
 	}
 	switch {
 	case done.Adopted:
@@ -639,7 +674,7 @@ func assignAbandon(args []string) error {
 			"which git keeps reachable for now if this was a mistake.\n",
 			d.Branch, d.Commits, shortSHA(d.Tip))
 	}
-	return nil
+	return removeFinished(ctx, store, id)
 }
 
 func assignReopen(args []string) error {
@@ -693,15 +728,14 @@ func readInput(path string) (string, error) {
 	return string(raw), err
 }
 
-// assignSweep closes the lanes the tracker says are finished, or says which
-// it would close. One line per open lane, and per finished lane whose claim is
-// still on the tracker, so what the sweep read is on the screen next to what
-// it did.
+// assignSweep closes the lanes the tracker says are finished and deletes the
+// folders of finished ones, or says which it would. One line per lane, so what
+// the sweep read is on the screen next to what it did.
 func assignSweep(ctx context.Context, args []string) error {
 	fs := newFlagSet("assign sweep", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "config file")
 	repo := fs.String("repo", "", "only lanes on this repository")
-	apply := fs.Bool("apply", false, "close what is closable; without it the sweep only says what it would close")
+	apply := fs.Bool("apply", false, "close what is closable and delete the folders nothing holds; without it the sweep only says what it would do")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -723,12 +757,17 @@ func assignSweep(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(swept) == 0 {
-		fmt.Println("no open assignments")
+		fmt.Println("no assignments")
 		return nil
 	}
-	counts := map[string]int{}
+	counts, folders, held := map[string]int{}, map[string]int{}, 0
 	for _, v := range swept {
 		counts[v.Verdict]++
+		folders[v.Folder]++
+		// "kept" with no folder is a handed-off lane that stays open.
+		if v.Verdict == "kept" && v.Folder == "" {
+			held++
+		}
 		fmt.Printf("%-28s %-9s %s\n", v.ID, v.Verdict, v.Why)
 	}
 	fmt.Println()
@@ -736,15 +775,13 @@ func assignSweep(ctx context.Context, args []string) error {
 		fmt.Printf("%d finished lane(s) whose claim a failed release left on the tracker: %d released now, %d still stranded.\n",
 			n, counts["released"], counts["stranded"])
 	}
-	switch {
-	case *apply:
-		fmt.Printf("%d closed — worktree removed, branch and record kept; %d kept.\n", counts["closed"], counts["kept"])
-	case counts["closable"] > 0:
-		fmt.Printf("%d closable — a dry run; `mellions assign sweep -apply` closes them: worktree removed, "+
-			"branch and record kept, the record saying the sweep did it. %d kept.\n", counts["closable"], counts["kept"])
-	default:
-		fmt.Printf("nothing closable; %d kept.\n", counts["kept"])
+	if *apply {
+		fmt.Printf("%d closed (worktree removed, branch kept); %d folder(s) deleted; %d finished lane folder(s) kept, "+
+			"each saying why; %d handed-off lane(s) kept open.\n", counts["closed"], folders["removed"], folders["kept"], held)
+		return nil
 	}
+	fmt.Printf("A dry run: %d closable; `mellions assign sweep -apply` would delete %d folder(s), those of the closable "+
+		"lanes included, and keep %d; %d handed-off lane(s) stay open.\n", counts["closable"], folders["removable"], folders["kept"], held)
 	return nil
 }
 

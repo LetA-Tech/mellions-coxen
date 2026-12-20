@@ -53,6 +53,8 @@ const usage = `mellions — the second engineer's deterministic surface
   mellions assign list [-all] | get <id> | record <id> <text> [-kind found|hypothesis|next|note]
   mellions assign handoff <id> [-file f|-] | reopen <id> | close <id> | abandon <id> -discarding "..."
   mellions assign sweep [-repo R] [-apply]
+        close, abandon and sweep -apply delete a finished lane's folder, record
+        and scratch included, unless they print why it is kept.
         Every verb here takes the id as the argument or as -id, and means the
         same by both, so a spelling learned on one verb is never wrong on the
         next. What follows -id is the verb's own text, never a second id.

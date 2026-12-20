@@ -151,7 +151,8 @@ claim not restated within 24 hours is swept rather than obeyed. `-alongside`
 takes a held issue deliberately (reconciling two lanes); `-unpublished`
 accepts a lane no other machine can see when the tracker is unreachable.
 `-worktree` adopts a tree a repository's own process created instead of
-cutting one; an adopted tree is never removed.
+cutting one; an adopted tree is never removed. The record lasts as long as the
+lane's folder, which is deleted once the lane is finished (below).
 
 - **who:** the engineer. You run it only to hand-cut a lane for yourself.
 - **example (engineer, in a session):**
@@ -166,7 +167,8 @@ cutting one; an adopted tree is never removed.
 
 **`list`** — what is in flight: `active` (being worked, or interrupted),
 `handed_off` (a handoff on record, usually a pull request open), `blocked`
-(names what it waits on). `-all` includes `closed` and `abandoned`.
+(names what it waits on). `-all` includes `closed` and `abandoned` lanes whose
+folder is still there.
 **`get`** — one lane's whole record: objective, findings, hypotheses, next
 steps, handoff, the sessions that worked it and how to resume the last one.
 
@@ -212,9 +214,43 @@ handoff the tracker could not remove.
 **`reopen`** — take handed-off or blocked work back up (a review came back);
 the worktree is re-cut from the branch if it was cleaned up.
 **`close`** — the normal end: removes the worktree, keeps the branch, and
-refuses while anything exists only in the worktree.
-**`abandon`** — deletes the branch too, on the record, naming the tip so it can
-be recovered for a while; `-discarding` says what is thrown away.
+refuses while anything exists only in the worktree. It then deletes the lane's
+folder.
+**`abandon`** — deletes the branch too, printing the tip so it can be recovered
+for a while; `-discarding` says what is thrown away. It then deletes the lane's
+folder.
+
+**The folder** of a finished lane, `<assignments_root>/<id>/`, is deleted
+whole: record, handoff, findings, `scratch/` and everything else in it. What
+must outlive the lane belongs on the issue or the pull request before it ends.
+No branch is deleted by this. The folder is kept, and the reason printed, when
+any of these holds:
+
+- a pull request of the lane is open or closed without merging, or its state
+  cannot be read, including where no tracker is configured. Its pull requests
+  are those of its branch, of the branch its worktree ended on, claimed by it,
+  and any that contains one of its commits under whatever name that was pushed.
+  A commit never pushed is in no pull request, so the lane's newest commit a
+  remote has is asked about as well; a lane whose commits cannot be found or
+  read is kept;
+- a repository inside it has uncommitted or untracked changes, or cannot be
+  read, or a directory in it cannot be read;
+- something exists only there: a commit or stash in a clone or bare repository
+  that no remote-tracking ref holds (reflog included), a detached commit no
+  branch holds, or a git bundle;
+- another checkout depends on a repository inside it, another open lane works
+  from one, a worktree in it is locked, or an adopted tree lives in it;
+- another filesystem is mounted below it;
+- a process has its working directory or an open file inside it, or the list of
+  what processes hold cannot be read: on Linux `/proc`, where a process of
+  yours whose files cannot be read counts as unknown (except the ssh session and
+  agent, `gpg-agent` and the user's `systemd`, which refuse inspection and never
+  work in a folder), and on macOS `lsof`. Other users' processes are not seen;
+- a failed release left its claim on the tracker less than 24 hours ago.
+
+A worktree the lane cut is left in place by `close` when it holds one of the
+repository, commit or process reasons above. `sweep -apply` deletes a kept
+folder once its reason no longer holds.
 
 - **who:** the engineer, for all four. You run `abandon` when you have decided
   work should not continue; a lane whose pull request merged after the session
@@ -222,15 +258,17 @@ be recovered for a while; `-discarding` says what is thrown away.
 
 **`sweep`** — one line per open lane, read against the tracker. A handed-off
 lane whose pull request is merged or closed is closable, and `-apply` closes
-it the ordinary way — worktree removed, branch and record kept — with the
-record saying the sweep did it and on what evidence. An open pull request, no
+it the ordinary way — worktree removed, branch kept. An open pull request, no
 pull request, a tracker that could not answer and a worktree still holding
-uncommitted work each keep the lane, saying why; active work is never closed,
-and is told to hand off only when no live session holds it. `-repo` narrows.
-Without `-apply` it is a dry run.
+uncommitted work each keep the lane open, saying why; active work is never
+closed, and is told to hand off only when no live session holds it. `-apply`
+also deletes the folder of every finished lane, however long ago it closed,
+under the rules above; each line says whether the folder went or why it stays.
+`-repo` narrows. Without `-apply` it is a dry run.
 
 - **who:** both. The engineer runs it when `continue` or the survey carries
-  finished lanes as work in flight; you run it when the listing has grown.
+  finished lanes as work in flight; you run it when the listing has grown or
+  finished lanes' folders are still on disk.
 - **example:** `mellions assign sweep` → `payments-api-42  closable  pull request
   #51 merged`, `service-a-17  kept  pull request #52 is open`, `service-b-9
   active  \`mellions assign handoff service-b-9\` first; the sweep

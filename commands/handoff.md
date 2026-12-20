@@ -17,7 +17,9 @@ mellions assign sweep [-apply]           # every handed-off lane whose pull requ
 ```
 
 Put anything another person needs on the issue or the PR as well, not only
-here: durable engineering truth belongs on the artifact it concerns.
+here: durable engineering truth belongs on the artifact it concerns. `close`,
+and `sweep -apply` for a finished lane, delete the lane's folder — record,
+handoff and scratch — unless they say why it is kept. No branch goes with it.
 
 If you stopped at a decision that is the owner's rather than finishing, say so
 plainly and carry the decision package — what you established, what remains
