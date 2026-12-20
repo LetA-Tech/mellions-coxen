@@ -356,8 +356,12 @@ mellions secret-check
   `cite-check` is the same check as a PreToolUse decision; no hook calls it.
 - `secret check` is the hand-run credential-read classifier. `secret-check`
   applies it to Bash, Read, Grep and NotebookRead payloads and may deny content
-  that would enter the transcript. `MELLIONS_SECRET_CHECK=off` disables the
-  hook when set in the session environment.
+  that would enter the transcript. A Bash command whose exact bytes hash to an
+  unexpired entry in the table compiled into the binary is admitted with an
+  audit line, never a permission decision; a denied Bash command's reason ends
+  with its sha256, and the table is not consulted for Read, Grep, NotebookRead
+  or the Antigravity adapter. `MELLIONS_SECRET_CHECK=off` disables the hook when
+  set in the session environment.
 
 These checks do not grant permission. Native runtime policy and operator
 controls still decide whether a tool or external effect is available.
