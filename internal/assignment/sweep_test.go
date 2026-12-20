@@ -64,13 +64,17 @@ func verdicts(sw []Swept) map[string]Swept {
 }
 
 // TestSweepClosesOnlyWhatTheTrackerEstablishes is the sweep's whole contract
-// on one store: a merged pull request closes the lane, an open one and a
-// missing one keep it, and an active lane is never touched. The dry run and
-// the apply read the same evidence; only the apply acts on it.
+// on one store: a merged pull request closes the lane and its folder goes, an
+// open one and a missing one keep the lane, and an active lane is never
+// touched. The dry run and the apply read the same evidence; only the apply
+// acts on it. A lane something holds is closed and its folder kept, record
+// included.
 func TestSweepClosesOnlyWhatTheTrackerEstablishes(t *testing.T) {
 	repo := realRepo(t)
 	s := newStore(t)
 	merged := handedOff(t, s, "fx-merged", "rates-service", repo, "Done and merged as PR #7.")
+	held := handedOff(t, s, "fx-held", "rates-service", repo, "Done and merged as PR #6.")
+	sleeper(t, filepath.Join(s.dir("fx-held"), "scratch"))
 	open := handedOff(t, s, "fx-open", "rates-service", repo, "Draft PR #8 is up for review.")
 	none := handedOff(t, s, "fx-none", "rates-service", repo, "Branch pushed; no PR yet.")
 	active := mustOpen(t, s, OpenOptions{ID: "fx-active", Repo: "rates-service", Source: repo,
@@ -78,6 +82,7 @@ func TestSweepClosesOnlyWhatTheTrackerEstablishes(t *testing.T) {
 
 	gh := &ghSays{byBranch: map[string]string{
 		merged.Branch: `[{"number":7,"state":"MERGED","mergedAt":"2026-08-28T19:54:26Z"}]`,
+		held.Branch:   `[{"number":6,"state":"MERGED","mergedAt":"2026-08-28T18:00:00Z"}]`,
 		open.Branch:   `[{"number":8,"state":"OPEN","mergedAt":null}]`,
 		none.Branch:   `[]`,
 		// The tracker would say merged; the lane is active, so it must not matter.
@@ -89,8 +94,8 @@ func TestSweepClosesOnlyWhatTheTrackerEstablishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := verdicts(dry)
-	if len(got) != 4 {
-		t.Fatalf("dry run printed %d lines for 4 open lanes: %+v", len(got), dry)
+	if len(got) != 5 {
+		t.Fatalf("dry run printed %d lines for 5 open lanes: %+v", len(got), dry)
 	}
 	if v := got["fx-merged"]; v.Verdict != "closable" || !strings.Contains(v.Why, "pull request #7 merged 2026-08-28 19:54 UTC") {
 		t.Errorf("merged PR: %+v, want closable naming #7 and when it merged", v)
@@ -105,9 +110,9 @@ func TestSweepClosesOnlyWhatTheTrackerEstablishes(t *testing.T) {
 		t.Errorf("active lane: %+v, want its state and the handoff nudge", v)
 	}
 	// A dry run acts on nothing.
-	for _, id := range []string{"fx-merged", "fx-open", "fx-none"} {
-		if a, _ := s.Get(id); a.State != StateHandedOff {
-			t.Errorf("dry run changed %s to %s", id, a.State)
+	for _, id := range []string{"fx-merged", "fx-held", "fx-open", "fx-none"} {
+		if a, err := s.Get(id); err != nil || a.State != StateHandedOff {
+			t.Errorf("dry run changed %s: %+v, %v", id, a, err)
 		}
 	}
 	if a, _ := s.Get("fx-active"); a.State != StateActive {
@@ -123,7 +128,7 @@ func TestSweepClosesOnlyWhatTheTrackerEstablishes(t *testing.T) {
 		}
 		return false
 	}
-	for _, a := range []*Assignment{merged, open, none} {
+	for _, a := range []*Assignment{merged, held, open, none} {
 		if !askedFor(a.Branch) {
 			t.Errorf("gh was never asked `pr list --repo example-org/rates-service --head %s --state all`; asked: %v", a.Branch, gh.asked)
 		}
@@ -137,28 +142,40 @@ func TestSweepClosesOnlyWhatTheTrackerEstablishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = verdicts(applied)
-	if v := got["fx-merged"]; v.Verdict != "closed" || !strings.Contains(v.Why, "pull request #7 merged") {
-		t.Errorf("apply on the merged lane: %+v, want closed", v)
+	if v := got["fx-merged"]; v.Verdict != "closed" || v.Folder != "removed" || !strings.Contains(v.Why, "pull request #7 merged") {
+		t.Errorf("apply on the merged lane: %+v, want closed with its folder removed", v)
 	}
-	done, err := s.Get("fx-merged")
+	if _, err := s.Get("fx-merged"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the merged lane's record after the sweep: %v, want it deleted with its folder", err)
+	}
+	if _, err := os.Lstat(s.dir("fx-merged")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the merged lane's folder survived: %v", err)
+	}
+	for _, a := range []*Assignment{merged, held} {
+		if _, err := os.Stat(a.Worktree); !os.IsNotExist(err) {
+			t.Errorf("worktree %s survived the close: %v", a.Worktree, err)
+		}
+		if _, err := s.Git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+a.Branch); err != nil {
+			t.Errorf("closing deleted branch %s; a close keeps the branch", a.Branch)
+		}
+	}
+	// A folder something holds is kept, with the reason on the sweep's line.
+	if v := got["fx-held"]; v.Verdict != "closed" || v.Folder != "kept" || !strings.Contains(v.Why, "is working inside it") {
+		t.Errorf("apply on the held lane: %+v, want closed with its folder kept and why", v)
+	}
+	done, err := s.Get("fx-held")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if done.State != StateClosed {
 		t.Errorf("record says %s after the sweep closed it", done.State)
 	}
-	if _, err := os.Stat(merged.Worktree); !os.IsNotExist(err) {
-		t.Errorf("worktree %s survived the close: %v", merged.Worktree, err)
-	}
-	if _, err := s.Git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+merged.Branch); err != nil {
-		t.Errorf("closing deleted branch %s; a close keeps the branch", merged.Branch)
-	}
 	// The record says who closed it and on what evidence, or a reader cannot
 	// tell a swept lane from one a session finished by hand.
 	said := false
 	for _, f := range done.Findings {
 		if f.Kind == "note" && strings.Contains(f.Text, "closed by `mellions assign sweep`") &&
-			strings.Contains(f.Text, "pull request #7 merged 2026-08-28 19:54 UTC") {
+			strings.Contains(f.Text, "pull request #6 merged 2026-08-28 18:00 UTC") {
 			said = true
 		}
 	}

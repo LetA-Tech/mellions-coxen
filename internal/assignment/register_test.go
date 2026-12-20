@@ -7,6 +7,7 @@ package assignment
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -443,7 +444,10 @@ func TestAStrandedClaimIsShownAndTheSweepRetriesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := sweptFor(applied, "svc-imp17"); v == nil || v.Verdict != "released" {
+	// With no way to read its pull requests the lane is released and its folder
+	// is kept, and the line says why.
+	if v := sweptFor(applied, "svc-imp17"); v == nil || v.Verdict != "released" || v.Folder != "kept" ||
+		!strings.Contains(v.Why, "pull requests cannot be read") {
 		t.Fatalf("the sweep did not retry the stranded release: %+v", applied)
 	}
 	if f.label("svc", "PR #180") {
@@ -456,12 +460,20 @@ func TestAStrandedClaimIsShownAndTheSweepRetriesIt(t *testing.T) {
 	if a.Claim != nil && a.Claim.Stranded != "" {
 		t.Errorf("the record still says stranded after a release that succeeded: %q", a.Claim.Stranded)
 	}
-	again, err := s.Sweep(context.Background(), SweepOptions{Apply: true})
+	// Nothing is left to retry, so the lane is read as any finished lane: its
+	// claimed pull request is merged, and its folder goes.
+	f.mu.Lock()
+	f.prs["claimed-elsewhere"] = []claim.PullRequest{{Number: 180, State: "MERGED"}}
+	f.mu.Unlock()
+	again, err := s.Sweep(context.Background(), SweepOptions{Apply: true, PullRequests: f.PullRequests})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := sweptFor(again, "svc-imp17"); v != nil {
-		t.Errorf("a released lane is swept again: %+v", v)
+	if v := sweptFor(again, "svc-imp17"); v == nil || v.Verdict != "removed" || v.Folder != "removed" {
+		t.Errorf("a released lane whose pull request merged: %+v, want its folder removed and no second release", v)
+	}
+	if _, err := os.Lstat(s.dir("svc-imp17")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the released lane's folder survived: %v", err)
 	}
 }
 
