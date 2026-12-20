@@ -364,10 +364,10 @@ type Store struct {
 	// reference into one is not a number gh can address.
 	Registers map[string]string
 	now       func() time.Time
-	// listOpen and devOf are what removing a folder reads of the host: the
+	// ListOpen and devOf are what removing a folder reads of the host: the
 	// files processes hold, and the filesystem a file is on. Nil is the host
 	// itself; tests put others in.
-	listOpen func() ([]openPath, error)
+	ListOpen func() ([]OpenFile, error)
 	devOf    func(os.FileInfo) (uint64, bool)
 }
 

@@ -238,6 +238,7 @@ func newStoreT(dir string) (*Store, error) {
 		return nil, err
 	}
 	s.Tracker = newFakeTracker()
+	s.ListOpen = quietHost
 	return s, nil
 }
 

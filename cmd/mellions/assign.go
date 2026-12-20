@@ -79,6 +79,9 @@ func cmdAssign(ctx context.Context, args []string) error {
 // nothing, which is how one wrong guess becomes four.
 const assignVerbs = "open, list, get, record, claim, handoff, reopen, close, abandon, sweep"
 
+// storeHook adjusts every store the assign verbs open. Tests set it.
+var storeHook func(*assignment.Store)
+
 func assignStore(cfgPath string) (*assignment.Store, *Config, error) {
 	cfg, err := loadConfig(cfgPath)
 	if err != nil {
@@ -96,6 +99,9 @@ func assignStore(cfgPath string) (*assignment.Store, *Config, error) {
 		s.Tracker = claim.NewTracker(cfg.Owner)
 	}
 	s.Registers = cfg.workRegisters()
+	if storeHook != nil {
+		storeHook(s)
+	}
 	return s, cfg, nil
 }
 

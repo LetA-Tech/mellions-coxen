@@ -19,6 +19,15 @@ import (
 // The verbs a session types delete the finished lane's folder, against a
 // tracker that answers "no pull request".
 func TestAssignCloseAbandonAndSweepDeleteTheFolder(t *testing.T) {
+	// What else runs on this machine is not what is tested: the listing shows
+	// this process and nothing in a lane.
+	storeHook = func(s *assignment.Store) {
+		s.ListOpen = func() ([]assignment.OpenFile, error) {
+			wd, _ := os.Getwd()
+			return []assignment.OpenFile{{PID: os.Getpid(), Command: "test", Path: wd}}, nil
+		}
+	}
+	t.Cleanup(func() { storeHook = nil })
 	bin, home := t.TempDir(), t.TempDir()
 	// One lane's branch has a merged pull request; everything else has none.
 	gh := "#!/bin/sh\n" +

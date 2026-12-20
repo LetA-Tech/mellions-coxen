@@ -243,8 +243,9 @@ any of these holds:
 - another filesystem is mounted below it;
 - a process has its working directory or an open file inside it, or the list of
   what processes hold cannot be read: on Linux `/proc`, where a process of
-  yours whose files cannot be read counts as unknown, and on macOS `lsof`. Other
-  users' processes are not seen;
+  yours whose files cannot be read counts as unknown (except the ssh session and
+  agent, `gpg-agent` and the user's `systemd`, which refuse inspection and never
+  work in a folder), and on macOS `lsof`. Other users' processes are not seen;
 - a failed release left its claim on the tracker less than 24 hours ago.
 
 A worktree the lane cut is left in place by `close` when it holds one of the

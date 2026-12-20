@@ -538,11 +538,11 @@ func isAncestor(repo, a, b string) (bool, error) {
 	return false, err
 }
 
-// openPath is a path a running process holds: its working directory, its
+// OpenFile is a path a running process holds: its working directory, its
 // executable or a file it has open.
-type openPath struct {
-	pid       int
-	cmd, path string
+type OpenFile struct {
+	PID           int
+	Command, Path string
 }
 
 // occupied names a process working inside dir, or says that could not be read,
@@ -554,44 +554,60 @@ func (s *Store) occupied(dir, own string) string {
 		return "whether a process is working inside it cannot be read: " + err.Error()
 	}
 	list := openPaths
-	if s.listOpen != nil {
-		list = s.listOpen
+	if s.ListOpen != nil {
+		list = s.ListOpen
 	}
-	paths, err := list()
-	if err != nil {
-		return unread(err)
-	}
+	// A listing that failed still names what it did read, and a process
+	// working inside is a stronger reason than a listing that is incomplete.
+	paths, listErr := list()
 	self, seen, found := os.Getpid(), false, ""
 	wd, _ := os.Getwd()
 	for _, p := range paths {
-		if p.pid == self && !seen {
-			seen = samePath(p.path, wd)
+		if p.PID == self && !seen {
+			seen = samePath(p.Path, wd)
 		}
-		if found == "" && (p.path == dir || strings.HasPrefix(p.path, dir+string(filepath.Separator))) &&
-			!(p.pid == self && p.path == own) {
-			found = fmt.Sprintf("process %d (%s) is working inside it, at %s", p.pid, p.cmd, p.path)
+		if found == "" && (p.Path == dir || strings.HasPrefix(p.Path, dir+string(filepath.Separator))) &&
+			!(p.PID == self && p.Path == own) {
+			found = fmt.Sprintf("process %d (%s) is working inside it, at %s", p.PID, p.Command, p.Path)
 		}
+	}
+	if found != "" {
+		return found
+	}
+	if listErr != nil {
+		return unread(listErr)
 	}
 	// A listing that misses this process's own directory would miss another's.
 	if !seen {
 		return unread(errors.New("the listing does not show this process's own working directory"))
 	}
-	return found
+	return ""
 }
 
-func openPaths() ([]openPath, error) {
+func openPaths() ([]OpenFile, error) {
 	if _, err := os.Readlink("/proc/self/cwd"); err == nil {
 		return procPaths("/proc")
 	}
 	return lsofPaths()
 }
 
-func procPaths(root string) ([]openPath, error) {
+// selfHardened are daemons of a user's own that refuse to be inspected and are
+// never working in a lane's folder: the ssh session and its agent, and the
+// user's service manager. Any other process of this user that refuses is an
+// agent or a build that may be.
+var selfHardened = map[string]bool{
+	"sshd": true, "sshd-session": true, "ssh-agent": true, "gpg-agent": true, "systemd": true, "(sd-pam)": true,
+}
+
+// procPaths reads what each process holds from a /proc. It returns what it
+// read together with an error when a process of this user would not be read.
+func procPaths(root string) ([]OpenFile, error) {
 	procs, err := os.ReadDir(root)
 	if err != nil {
 		return nil, err
 	}
-	var out []openPath
+	var out []OpenFile
+	var refused error
 	for _, p := range procs {
 		pid, err := strconv.Atoi(p.Name())
 		if err != nil {
@@ -607,18 +623,15 @@ func procPaths(root string) ([]openPath, error) {
 			uid, ok := ownerOf(info)
 			mine = ok && uid == os.Getuid()
 		}
-		unreadable := func(err error) error {
-			if mine && !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("process %d (%s) is yours and its files cannot be read: %w", pid, comm, err)
+		refuse := func(err error) {
+			if mine && !selfHardened[comm] && !errors.Is(err, fs.ErrNotExist) && refused == nil {
+				refused = fmt.Errorf("process %d (%s) is yours and its files cannot be read: %w", pid, comm, err)
 			}
-			return nil
 		}
 		links := []string{filepath.Join(dir, "cwd"), filepath.Join(dir, "exe")}
 		fds, err := os.ReadDir(filepath.Join(dir, "fd"))
 		if err != nil {
-			if err := unreadable(err); err != nil {
-				return nil, err
-			}
+			refuse(err)
 		}
 		for _, fd := range fds {
 			links = append(links, filepath.Join(dir, "fd", fd.Name()))
@@ -626,18 +639,16 @@ func procPaths(root string) ([]openPath, error) {
 		for _, l := range links {
 			target, err := os.Readlink(l)
 			if err != nil {
-				if err := unreadable(err); err != nil {
-					return nil, err
-				}
+				refuse(err)
 				continue
 			}
-			out = append(out, openPath{pid, comm, target})
+			out = append(out, OpenFile{pid, comm, target})
 		}
 	}
-	return out, nil
+	return out, refused
 }
 
-func lsofPaths() ([]openPath, error) {
+func lsofPaths() ([]OpenFile, error) {
 	bin, err := exec.LookPath("lsof")
 	if err != nil {
 		bin = "/usr/sbin/lsof"
@@ -655,20 +666,20 @@ func lsofPaths() ([]openPath, error) {
 
 // parseLsof reads `lsof -F pcn`: a p line starts a process, a c line names it,
 // and each n line is a path it holds.
-func parseLsof(raw []byte) []openPath {
-	var out []openPath
-	var cur openPath
+func parseLsof(raw []byte) []OpenFile {
+	var out []OpenFile
+	var cur OpenFile
 	for _, line := range strings.Split(string(raw), "\n") {
 		if line == "" {
 			continue
 		}
 		switch v := line[1:]; line[0] {
 		case 'p':
-			cur.pid, _ = strconv.Atoi(v)
+			cur.PID, _ = strconv.Atoi(v)
 		case 'c':
-			cur.cmd = v
+			cur.Command = v
 		case 'n':
-			cur.path = v
+			cur.Path = v
 			out = append(out, cur)
 		}
 	}

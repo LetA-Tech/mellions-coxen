@@ -84,17 +84,38 @@ func editRecord(t *testing.T, l *lane, edit func(map[string]any)) {
 	put(t, p, string(raw))
 }
 
-// sleeper is a process whose working directory is dir.
-func sleeper(t *testing.T, dir string) (stop func()) {
+// quietHost lists this process and nothing in any lane, whatever else runs on
+// the machine the tests run on.
+func quietHost() ([]OpenFile, error) {
+	wd, _ := os.Getwd()
+	return []OpenFile{{os.Getpid(), "test", wd}}, nil
+}
+
+// working starts a process whose working directory is dir and returns it.
+func working(t *testing.T, dir string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command("sleep", "120")
 	cmd.Dir = dir
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	stop = func() { cmd.Process.Kill(); cmd.Wait() }
-	t.Cleanup(stop)
-	return stop
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	return cmd
+}
+
+// holdOpen starts a process working in dir and has the store's listing show it,
+// so what a test finds does not depend on what else runs on the host.
+func holdOpen(t *testing.T, s *Store, dir string) (stop func()) {
+	t.Helper()
+	cmd, live, prev := working(t, dir), true, s.ListOpen
+	s.ListOpen = func() ([]OpenFile, error) {
+		paths, err := prev()
+		if live {
+			paths = append(paths, OpenFile{cmd.Process.Pid, "sleep", resolvePath(dir)})
+		}
+		return paths, err
+	}
+	return func() { live = false; cmd.Process.Kill(); cmd.Wait() }
 }
 
 func TestRemoveDeletesAFinishedLanesFolderAndKeepsTheBranch(t *testing.T) {
@@ -318,7 +339,7 @@ func TestRemoveKeepsAFolderItMustNot(t *testing.T) {
 			gitIn(t, l.repo, "bundle", "create", "-q", filepath.Join(l.dir, "scratch", "work.bundle"), "HEAD")
 		}},
 		{name: "process working inside", want: "is working inside it", after: func(t *testing.T, l *lane) {
-			sleeper(t, filepath.Join(l.dir, "scratch"))
+			holdOpen(t, l.s, filepath.Join(l.dir, "scratch"))
 		}},
 		{name: "damaged repository", want: "cannot be read", after: func(t *testing.T, l *lane) {
 			put(t, filepath.Join(l.dir, "scratch", "salvage", ".git", "objects", "pack", "p.pack"), "PACK")
@@ -453,7 +474,7 @@ func TestCloseLeavesAWorktreeRemovalWouldDamage(t *testing.T) {
 			return func() { gitIn(t, dep, "push", "-q", "origin", "HEAD:kept") }
 		}},
 		{"process working in it", "is working inside it", func(t *testing.T, l *lane) func() {
-			return sleeper(t, l.a.Worktree)
+			return holdOpen(t, l.s, l.a.Worktree)
 		}},
 	}
 	for _, c := range cases {
@@ -557,7 +578,7 @@ func TestProcPathsReadsWorkingDirectoriesAndOpenFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []openPath{{42, "make", "/w"}, {42, "make", "/bin/make"}, {42, "make", "/w/gate.log"}}
+	want := []OpenFile{{42, "make", "/w"}, {42, "make", "/bin/make"}, {42, "make", "/w/gate.log"}}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -573,7 +594,7 @@ func TestProcPathsReadsWorkingDirectoriesAndOpenFiles(t *testing.T) {
 func TestParseLsofReadsEachProcessAndItsPaths(t *testing.T) {
 	raw := "p71833\nczsh\nfcwd\nn/private/tmp\nftxt\nn/bin/zsh\nf1\nn/private/tmp/lane/scratch/gate.log\n" +
 		"p42\ncmake\nfcwd\nn/lane dir/tree\n"
-	want := []openPath{
+	want := []OpenFile{
 		{71833, "zsh", "/private/tmp"}, {71833, "zsh", "/bin/zsh"},
 		{71833, "zsh", "/private/tmp/lane/scratch/gate.log"}, {42, "make", "/lane dir/tree"},
 	}
@@ -631,12 +652,12 @@ func TestANewStoreOnARelativeRootKeepsItsGuards(t *testing.T) {
 	if !filepath.IsAbs(s.Root) {
 		t.Fatalf("the root is %q, which a guard cannot compare with an absolute path", s.Root)
 	}
-	s.Tracker = newFakeTracker()
+	s.Tracker, s.ListOpen = newFakeTracker(), quietHost
 	handedOff(t, s, "rel-1", "rates-service", repo, "done")
 	if err := s.Close("rel-1"); err != nil {
 		t.Fatal(err)
 	}
-	sleeper(t, filepath.Join(s.dir("rel-1"), "scratch"))
+	holdOpen(t, s, filepath.Join(s.dir("rel-1"), "scratch"))
 	kept, err := s.Remove(context.Background(), "rel-1", true)
 	if err != nil || !strings.Contains(kept, "is working inside it") {
 		t.Errorf("kept %q, %v; want the process working in the lane's scratch seen", kept, err)
@@ -697,19 +718,27 @@ func TestDeviceOfTellsFilesystemsApart(t *testing.T) {
 func TestRemoveKeepsAFolderWhenTheProcessListingCannotBeTrusted(t *testing.T) {
 	l := newLane(t)
 	l.close(t)
-	l.s.listOpen = func() ([]openPath, error) { return []openPath{{1, "init", "/"}}, nil }
+	l.s.ListOpen = func() ([]OpenFile, error) { return []OpenFile{{1, "init", "/"}}, nil }
 	kept, err := l.s.Remove(context.Background(), "l-1", true)
 	if err != nil || !strings.Contains(kept, "does not show this process's own working directory") {
 		t.Errorf("a listing without this process: kept %q, %v", kept, err)
 	}
-	l.s.listOpen = func() ([]openPath, error) { return nil, errors.New("lsof: killed") }
+	l.s.ListOpen = func() ([]OpenFile, error) { return nil, errors.New("lsof: killed") }
 	kept, err = l.s.Remove(context.Background(), "l-1", true)
 	if err != nil || !strings.Contains(kept, "lsof: killed") {
 		t.Errorf("a listing that failed: kept %q, %v", kept, err)
 	}
+	// A process found working inside outranks a listing that is incomplete.
+	l.s.ListOpen = func() ([]OpenFile, error) {
+		return []OpenFile{{42, "make", filepath.Join(resolvePath(l.dir), "scratch")}}, errors.New("process 9 (codex) is yours and its files cannot be read")
+	}
+	kept, err = l.s.Remove(context.Background(), "l-1", true)
+	if err != nil || !strings.Contains(kept, "process 42 (make) is working inside it") {
+		t.Errorf("an occupant in a listing that is also incomplete: kept %q, %v", kept, err)
+	}
 	// The control: a listing that shows this process, and nothing inside.
 	wd, _ := os.Getwd()
-	l.s.listOpen = func() ([]openPath, error) { return []openPath{{os.Getpid(), "test", wd}}, nil }
+	l.s.ListOpen = func() ([]OpenFile, error) { return []OpenFile{{os.Getpid(), "test", wd}}, nil }
 	kept, err = l.s.Remove(context.Background(), "l-1", true)
 	if err != nil || kept != "" {
 		t.Errorf("a listing that shows this process and nothing inside: kept %q, %v", kept, err)
@@ -753,19 +782,36 @@ func TestRemoveDeletesAFolderWhoseStrandedClaimIsStale(t *testing.T) {
 }
 
 // Another user's processes are not seen, but one of yours whose files cannot be
-// read is an unknown and not an absence.
+// read is an unknown and not an absence, unless it is a daemon known to refuse
+// inspection and never to work in a folder.
 func TestProcPathsRefusesAProcessOfYoursItCannotRead(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root reads every directory")
 	}
 	root := t.TempDir()
-	put(t, filepath.Join(root, "7", "comm"), "agent\n")
-	if err := os.Chmod(filepath.Join(root, "7"), 0); err != nil {
+	put(t, filepath.Join(root, "6", "comm"), "make\n")
+	if err := os.Symlink("/lane/tree", filepath.Join(root, "6", "cwd")); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(filepath.Join(root, "7"), 0o755) })
-	if _, err := procPaths(root); err == nil || !strings.Contains(err.Error(), "process 7") {
-		t.Errorf("procPaths read an unreadable process of this user as nothing: %v", err)
+	// The same refusal from an agent, which may be working anywhere, and from
+	// the ssh session and the service manager, which are not.
+	for pid, comm := range map[string]string{"7": "codex\n", "8": "sshd-session\n", "9": "(sd-pam)\n"} {
+		put(t, filepath.Join(root, pid, "comm"), comm)
+		fd := filepath.Join(root, pid, "fd")
+		if err := os.Mkdir(fd, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(fd, 0o755) })
+	}
+	got, err := procPaths(root)
+	if err == nil || !strings.Contains(err.Error(), "process 7 (codex)") {
+		t.Errorf("an unreadable agent of this user read as nothing: %v", err)
+	}
+	if strings.Contains(err.Error(), "process 8") || strings.Contains(err.Error(), "process 9") {
+		t.Errorf("a daemon known to refuse inspection was treated as unknown: %v", err)
+	}
+	if len(got) != 1 || got[0] != (OpenFile{6, "make", "/lane/tree"}) {
+		t.Errorf("what was read beside the refusal was dropped: %+v", got)
 	}
 	// A process that left while it was read is not unreadable.
 	gone := t.TempDir()
@@ -774,5 +820,18 @@ func TestProcPathsRefusesAProcessOfYoursItCannotRead(t *testing.T) {
 	}
 	if got, err := procPaths(gone); err != nil || len(got) != 0 {
 		t.Errorf("a process with nothing to read: %+v, %v", got, err)
+	}
+}
+
+// The listing this host gives, not a stand-in: a process working in the folder
+// is found, whatever else on the machine refuses to be read.
+func TestRemoveSeesARealProcessWorkingInside(t *testing.T) {
+	l := newLane(t)
+	l.close(t)
+	l.s.ListOpen = nil
+	working(t, filepath.Join(l.dir, "scratch"))
+	kept, err := l.s.Remove(context.Background(), "l-1", true)
+	if err != nil || !strings.Contains(kept, "is working inside it") {
+		t.Errorf("kept %q, %v; want the real process seen", kept, err)
 	}
 }

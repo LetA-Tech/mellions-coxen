@@ -74,7 +74,7 @@ func TestSweepClosesOnlyWhatTheTrackerEstablishes(t *testing.T) {
 	s := newStore(t)
 	merged := handedOff(t, s, "fx-merged", "rates-service", repo, "Done and merged as PR #7.")
 	held := handedOff(t, s, "fx-held", "rates-service", repo, "Done and merged as PR #6.")
-	sleeper(t, filepath.Join(s.dir("fx-held"), "scratch"))
+	holdOpen(t, s, filepath.Join(s.dir("fx-held"), "scratch"))
 	open := handedOff(t, s, "fx-open", "rates-service", repo, "Draft PR #8 is up for review.")
 	none := handedOff(t, s, "fx-none", "rates-service", repo, "Branch pushed; no PR yet.")
 	active := mustOpen(t, s, OpenOptions{ID: "fx-active", Repo: "rates-service", Source: repo,
