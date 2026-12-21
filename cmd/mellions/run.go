@@ -115,6 +115,11 @@ func observeRun(ctx context.Context, store runStore, id string, watch bool) erro
 			}
 			if !run.Ended.IsZero() {
 				fmt.Printf("Process outcome %s | ended %s\n", run.outcome(), run.Ended.Format(time.RFC3339))
+				if held, err := run.holdsLock(); err != nil {
+					fmt.Printf("Worktree lock state unknown: %v\n", err)
+				} else if held {
+					fmt.Println("Worktree still held by a process of this run")
+				}
 			} else if state == "running" {
 				fmt.Printf("Claude PID %d\n", run.PID)
 			} else if state == "interrupted" {
