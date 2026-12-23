@@ -335,12 +335,16 @@ func TestScanBash_SecretsFoldersAndOldVersions(t *testing.T) {
 		{"its older mount point", `head -c 40 /var/run/secrets/kubernetes.io/serviceaccount/token`, true},
 		{"a service manager's folder", `cat /run/credentials/api.service/db`, true},
 		{"every file in it", `cat /run/secrets/*`, true},
+		{"a bracket spells the folder", `cat /run/[s]ecrets/db.sql`, true},
+		{"doubled slashes", `cat //run//secrets//x.sql`, true},
+		{"a file URL", `curl -s file:///run/secrets/x`, true},
+		{"a glob onto a deployment's folder", `cat /opt/deploy/payments/secre*/api`, true},
 		{"a glob onto the folder", `cat /run/secr*/db_password`, true},
 		{"a glob onto the folder, walked", `grep -r . /run/s*`, true},
 		{"a longer spelling of the path", `cat /run/./app/..//secrets/db_password`, true},
 		{"no suffix excuses a mounted file", `cat /run/secrets/bootstrap.sql`, true},
 		{"through a process's root", `cat /proc/1/root/run/secrets/db_password`, true},
-		{"a deployment's own folder", `cat /opt/deploy/payments/config/secrets/POSTGRES_PASSWORD`, true},
+		{"a deployment's own folder", `cat /opt/deploy/payments/secrets/api`, true},
 		{"a relative one", `cat secrets/api/token`, true},
 		{"a hidden one", `cat ~/.secrets/api`, true},
 		{"on stdin", `docker login --password-stdin < /run/secrets/registry`, true},
@@ -362,7 +366,13 @@ func TestScanBash_SecretsFoldersAndOldVersions(t *testing.T) {
 		{"relative to here", `git show HEAD:./.env`, true},
 		{"cat-file", `git -C /srv/app cat-file -p HEAD:.db_connection`, true},
 		{"in a secrets folder at the root", `git show HEAD:secrets/db_password`, true},
-		{"named by its subject", `git show HEAD:app-secrets.yaml`, true},
+		{"a file named only secrets", `git show HEAD:secrets`, true},
+		{"at a computed revision", `git show "$(git rev-parse HEAD):.env"`, true},
+		{"at a computed revision, unquoted", "git cat-file -p `git rev-parse HEAD`:.env", true},
+		{"at a revision found by its message", `git show 'HEAD^{/fix bug}:.env'`, true},
+		{"at one found from the top", `git show ':/fix bug:.env'`, true},
+		{"from inside a container", `docker exec app git show HEAD:.env`, true},
+		{"captured on another host, then printed", `E="$(ssh host 'git show HEAD:.env')"; echo "$E"`, true},
 		{"for each revision", `git rev-list --all | xargs -I{} git show {}:.env`, true},
 		{"an old version, captured, then printed", `E="$(git show HEAD:.env)"; echo "$E"`, true},
 		{"an old version through a shell", `bash -c 'git show HEAD:.env'`, true},
@@ -380,7 +390,15 @@ func TestScanBash_SecretsFoldersAndOldVersions(t *testing.T) {
 		{"an old version of source", `git show HEAD:internal/secret/secret.go`, false},
 		{"an old version of a template", `git show HEAD:.env.example`, false},
 		{"an old version of an ordinary file", `git show HEAD:config/app.yaml`, false},
-		{"a label", `kubectl get events --field-selector involvedObject.kind:Secret`, false},
+		{"a push", `git push origin HEAD:secret-fix`, false},
+		{"an object's name", `git rev-parse HEAD:.env`, false},
+		{"a label", `gh issue edit 5 --add-label area:credentials`, false},
+		{"a script's name", `npm run lint:secret-scan`, false},
+		{"an image", `docker pull registry.example.com/app:secret-fix`, false},
+		{"a package's folder", `cd internal/secrets/store && go test .`, false},
+		{"a fixture", `cat internal/secrets/testdata/golden.json`, false},
+		{"a fixtures folder", `cat scripts/fixtures/secrets/response.txt`, false},
+		{"a repository secret's name", `gh api repos/o/r/actions/secrets/FOO`, false},
 		{"a URL", `curl -s https://docs.example.com/secrets/overview`, false},
 		{"a message that names one", `git commit -m "read HEAD:.env and /run/secrets/db at boot"`, false},
 	} {
@@ -394,7 +412,8 @@ func TestScanBash_SecretsFoldersAndOldVersions(t *testing.T) {
 			}
 		})
 	}
-	for _, p := range []string{"/run/secrets/db_password", "/opt/deploy/payments/secrets/api"} {
+	// Nothing a name showed before may stop showing.
+	for _, p := range []string{"/run/secrets/db_password", "/opt/deploy/payments/secrets/api", "/x/@{/id_rsa}"} {
 		if len(ScanPath(p)) != 1 {
 			t.Errorf("ScanPath(%q) found nothing", p)
 		}

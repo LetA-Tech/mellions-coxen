@@ -46,7 +46,7 @@ func TestWarnOfATitle(t *testing.T) {
 		{"title's own reference named in the body", "", `gh pr create --base main --title "Fixes #7" --body "Refs #7. The diff is the whole proof."`, false, ""},
 		{"proof claimed only in the title", "", `gh pr create --base main --title "Fixes #7: the diff is the whole proof" --body "Refs #7"`, true, title},
 		{"proof claimed in a body gh does not send", "", `gh pr create --base main --title "Fixes #7" --body "The diff is the whole proof." --body "Promote dev: #1612 #1613"`, true, title},
-		{"whole proof, default unreadable", nowhere, `gh pr create --base main --title "Fixes #7" --body "The diff is the whole proof."`, true, title},
+		{"whole proof, default unreadable", nowhere, `gh pr create --base main --title "Fixes #7" --body "The diff is the whole proof."`, false, ""},
 
 		// Nothing declared.
 		{"refs", "", `gh pr create --base main --title "fix(parser): one lexer (Refs #7)" --body "Refs #7"`, false, ""},

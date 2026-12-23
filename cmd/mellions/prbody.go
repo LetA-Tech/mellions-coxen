@@ -180,8 +180,8 @@ func guardPayload(r *os.File, name, what string) (raw []byte, ev guardEvent, don
 // hook's stdout stays exactly the decision the runtime parses.
 func guardUsage(name, what string) {
 	fmt.Fprintf(os.Stderr,
-		"mellions %s is a PreToolUse guard: it reads the runtime's tool payload and "+
-			"decides whether to deny the call. It examined nothing here: it reads a payload "+
+		"mellions %s is a PreToolUse check: it reads the runtime's tool payload and "+
+			"answers it. It examined nothing here: it reads a payload "+
 			"only where MELLIONS_HOOK is set, as the runtime's hook sets it. To drive it by "+
 			"hand, pipe the payload to `MELLIONS_HOOK=1 mellions %s`.\n%s\n", name, name, what)
 }

@@ -365,8 +365,10 @@ mellions secret-check
   keyword. It names one in the body or title of a `gh pr create` (or `gh pr new`)
   or `gh pr edit` into the default branch, where GitHub closes the issue at the
   merge, unless the body says the diff is the whole proof. It is silent for a
-  pull request into any other branch. Where the base is not known, a title is
-  named and a body is not. It names one in a `gh pr merge` `--subject` (`-t`),
+  pull request into any other branch. Where the default branch cannot be read,
+  `main` and `master` are taken as one. Where the command does not say the base
+  (`gh pr edit` without `--base`, or a base in a variable), a title is named and
+  a body is not. It names one in a `gh pr merge` `--subject` (`-t`),
   `--body` (`-b`) or `--body-file` (`-F`), and in a `git commit` or `git merge`
   `-m`/`--message`, `--trailer` or `-F`/`--file` message, on any branch, since
   GitHub closes the issue when that commit reaches the default branch. The
@@ -403,7 +405,8 @@ mellions secret-check
   applies it to Bash, Read, Grep and NotebookRead payloads and may deny content
   that would enter the transcript. It judges names: a credential file's own, any
   file in a deployed secrets folder (`/run/secrets/db_password`,
-  `config/secrets/api`), and either one in an old version (`git show HEAD:.env`).
+  `config/secrets/api`, but not one under `internal`, `docs`, `testdata` or
+  `fixtures`), and either one in an old version (`git show HEAD:.env`).
   A Bash command whose exact bytes hash to an
   unexpired entry in the table compiled into the binary is admitted with an
   audit line, never a permission decision; a denied Bash command's reason ends

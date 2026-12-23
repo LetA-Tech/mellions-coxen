@@ -124,7 +124,6 @@ EOF`, true},
 
 		// The base decides, because GitHub does.
 		{"pr edit without --base", "", `gh pr edit 12 --body "Closes #7"`, false},
-		{"unknown default branch", nowhere, `gh pr create --base main --body "Closes #7"`, false},
 
 		// Whose text it is. A command that opens no pull request has no pull
 		// request body, however much of one it carries.
@@ -164,7 +163,7 @@ gh pr create --base main --body-file ` + unwritten, true},
 			if !c.warn {
 				return
 			}
-			for _, want := range []string{"Refs ", "into main, the default branch: GitHub closes ", "the call was not stopped"} {
+			for _, want := range []string{"Refs ", "into main, the default branch: GitHub closes ", allowed} {
 				if !strings.Contains(warning, want) {
 					t.Errorf("the warning does not say %q:\n%s", want, warning)
 				}
@@ -238,7 +237,10 @@ fixes #1611. The diff is the whole proof."`, true, into + "#1611"},
 		{"whole proof negated", "", `gh pr create --base main --body "Closes #7. Do not write that the diff is the whole proof."`, true, into + "#7"},
 		{"quoted on main", "", "gh pr create --base main --body \"PR #1613 carried `fixes #1611` and closed it early.\"", false, ""},
 		{"pr edit without --base", "", `gh pr edit 1613 --body "- #1612 (fixes #1611)"`, false, ""},
-		{"--base main, default unreadable", nowhere, `gh pr create --base main --body "Closes #7"`, false, ""},
+		{"--base main, default unreadable", nowhere, `gh pr create --base main --body "Closes #7"`, true, into + "#7"},
+		{"--base dev, default unreadable", nowhere, `gh pr create --base dev --title "Closes #7" --body "Closes #7"`, false, ""},
+		{"a base the shell has yet to expand", "", `B=main; gh pr create --base "$B" --body "Closes #7"`, false, ""},
+		{"a title on such a base", "", `B=main; gh pr create --base "$B" --title "Closes #7"`, true, "in a pull request title"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -356,7 +358,7 @@ func TestEveryKeywordIsNamed(t *testing.T) {
 		}
 	}
 	if n := strings.Count(got, allowed); n != 4 {
-		t.Errorf("%d of 4 notes say the call was not stopped:\n%s", n, got)
+		t.Errorf("%d of 4 notes say so:\n%s", n, got)
 	}
 }
 

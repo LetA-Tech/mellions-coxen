@@ -78,8 +78,9 @@ type Close struct {
 // named, since nothing is refused and the call is read here only once.
 //
 // defaultBranch answers with the repository's default branch, or "" where it
-// cannot be read. A body into a base that cannot be compared with it is silent;
-// a create with no --base is on the default branch whatever its name.
+// cannot be read. A create with no --base is on the default branch whatever its
+// name. Where the command does not say the base, a title is named, since it
+// closes on every base sooner or later, and a body is not.
 func Warn(payload []byte, defaultBranch func(cwd, repo string) string) string {
 	var ev struct {
 		ToolName string `json:"tool_name"`
@@ -113,11 +114,7 @@ func Warn(payload []byte, defaultBranch func(cwd, repo string) string) string {
 		case call.Base != "":
 			// Looked up only for a call that carries a keyword: this runs on
 			// every Bash call and the lookup may ask the tracker.
-			if def := defaultBranch(ev.Cwd, call.Repo); def == call.Base {
-				base = defaultBase
-			} else if def != "" {
-				base = otherBase
-			}
+			base = resolve(call.Base, func() string { return defaultBranch(ev.Cwd, call.Repo) })
 		case call.Verb == "create":
 			base = defaultBase
 		}
@@ -143,9 +140,23 @@ const (
 	otherBase
 )
 
-// allowed is how every warning ends: what the call did, so that a session does
-// not read the note as a refusal and run the command again.
-const allowed = "This is a warning; the call was not stopped."
+// allowed is how every warning ends, so that a session does not read the note as a
+// refusal and run the command again.
+const allowed = "This check did not stop the call."
+
+// resolve compares a named base with the default branch. Where that cannot be
+// read, main and master are taken as one and any other name as another branch. A
+// name the shell has yet to expand says nothing.
+func resolve(name string, defaultBranch func() string) base {
+	if strings.ContainsAny(name, "$`") {
+		return unknownBase
+	}
+	def := defaultBranch()
+	if name == def || def == "" && (name == "main" || name == "master") {
+		return defaultBase
+	}
+	return otherBase
+}
 
 // warnBody is the note for closing keywords in a body that merges into the
 // default branch, where they are live.

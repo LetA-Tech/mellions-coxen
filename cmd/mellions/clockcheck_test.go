@@ -95,7 +95,7 @@ func TestClockWarning(t *testing.T) {
 func TestClockWarningNamesTheStampAndTheRightTime(t *testing.T) {
 	got := clockWarning("f56 to lead-68, 01:19Z (date -u): hello", at(t, "01:14:10"))
 	for _, want := range []string{"01:19Z", "01:14:10Z", "4m50s", "the right stamp is 01:14Z", "`date -u`",
-		"the message was not stopped", "correction", "header", `", "`} {
+		"did not stop the message", "correction", "header", `", "`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the warning does not say %q: %s", want, got)
 		}

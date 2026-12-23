@@ -39,7 +39,7 @@ silent() { local out; out=$(run "$2" "$3"); [[ -z "$out" ]] || bad "$1 was not s
 # The positive control every silence below is read against, and the warning's content.
 out=$(run 01:14:00 "$(send 'f56 to lead-68, 01:19Z (date -u): hello')")
 is_warning "$out" || bad "ahead by 5 min was not warned about: ${out:-<silence>}"
-for want in 01:19Z 01:14:00Z 'the right stamp is 01:14Z' '`date -u`' 'not stopped'; do
+for want in 01:19Z 01:14:00Z 'the right stamp is 01:14Z' '`date -u`' 'did not stop'; do
   [[ "$out" == *"$want"* ]] || bad "the warning does not say $want: $out"
 done
 warned "ahead by 5 min, HH:MM:SSZ" 01:14:00 "$(send '01:19:00Z hello')"

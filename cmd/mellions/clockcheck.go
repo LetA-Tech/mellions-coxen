@@ -130,8 +130,8 @@ func clockWarning(message string, now time.Time) string {
 	text := line[loc[0]:loc[1]]
 	return fmt.Sprintf("The header of this message (its first line, up to the first \": \", or up to "+
 		"the first \", \" when the line has none) carries the time %s, which is %s ahead of the host "+
-		"clock: `date -u` reads %s, so the right stamp is %s. This is a warning; the message was not "+
-		"stopped. If its reader schedules by the stamp, send a one-line correction with the right time, "+
+		"clock: `date -u` reads %s, so the right stamp is %s. This check did not stop the "+
+		"message. If its reader schedules by the stamp, send a one-line correction with the right time, "+
 		"and write the next stamp from `date -u`, not from memory. If %s is a time you mean to schedule "+
 		"rather than a stamp, it belongs after the first \": \" or on a later line; only the header is judged.",
 		text, ahead.Round(time.Second), now.Format("15:04:05")+"Z", now.Format("15:04")+"Z", text)
