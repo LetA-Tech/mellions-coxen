@@ -405,8 +405,10 @@ mellions secret-check
   applies it to Bash, Read, Grep and NotebookRead payloads and may deny content
   that would enter the transcript. It judges names: a credential file's own, any
   file in a deployed secrets folder (`/run/secrets/db_password`,
-  `config/secrets/api`, but not one under `internal`, `docs`, `testdata` or
-  `fixtures`), and either one in an old version (`git show HEAD:.env`).
+  `config/secrets/api`), and either one in an old version (`git show HEAD:.env`).
+  Outside a `run` folder, source, documents and templates in a secrets folder
+  stay readable, and so does one under `internal`, `docs`, `testdata` or
+  `fixtures` in a checkout and GitHub's address for a secret's name.
   A Bash command whose exact bytes hash to an
   unexpired entry in the table compiled into the binary is admitted with an
   audit line, never a permission decision; a denied Bash command's reason ends
