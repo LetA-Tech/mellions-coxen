@@ -268,7 +268,9 @@ func basename(word string) string {
 // follows a colon is judged as a name of its own. A lone subject word there is
 // not: `kind:Secret` is a label.
 func secretByName(word string) bool {
-	word = reflogSelector.ReplaceAllString(word, "@")
+	if strings.Contains(word, "@{") {
+		word = reflogSelector.ReplaceAllString(word, "@")
+	}
 	base := basename(word)
 	if base == "" {
 		return false
@@ -329,7 +331,7 @@ var mountedFolders = map[string]bool{"secrets": true, "credentials": true}
 // secrets. Elsewhere than under /run the folder may be a source package or a
 // document's, so code and published names in it stay readable. A URL is no path.
 func inSecretsFolder(lower string) bool {
-	if strings.Contains(lower, "://") && !strings.HasPrefix(lower, "file://") {
+	if !strings.Contains(lower, "/") || strings.Contains(lower, "://") && !strings.HasPrefix(lower, "file://") {
 		return false
 	}
 	segments := strings.Split(path.Clean(lower), "/")
