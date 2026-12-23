@@ -11,10 +11,10 @@ import (
 	"testing"
 )
 
-// TestDenyACommitMessage: GitHub resolves a closing keyword in a commit message
+// TestWarnOfACommitMessage: GitHub resolves a closing keyword in a commit message
 // once that commit reaches the default branch, so a commit on dev closes the
 // issue at the promotion that carries it into main, before any proof.
-func TestDenyACommitMessage(t *testing.T) {
+func TestWarnOfACommitMessage(t *testing.T) {
 	const commit = "in a git commit or merge message"
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "msg.txt"), []byte("fix(parser): one lexer\n\nFixes #7\n"), 0o600); err != nil {
@@ -30,7 +30,7 @@ func TestDenyACommitMessage(t *testing.T) {
 	cases := []struct {
 		name    string
 		command string
-		deny    bool
+		warn    bool
 		want    string
 	}{
 		{"-m", `git commit -m "Closes #7"`, true, commit},
@@ -77,16 +77,16 @@ func TestDenyACommitMessage(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			reason := Deny(payload(t, dir, "Bash", c.command), stub)
-			if (reason != "") != c.deny {
-				t.Fatalf("deny=%v, want %v\ncommand: %s\nreason: %s", reason != "", c.deny, c.command, reason)
+			warning := Warn(payload(t, dir, "Bash", c.command), stub)
+			if (warning != "") != c.warn {
+				t.Fatalf("warned=%v, want %v\ncommand: %s\nwarning: %s", warning != "", c.warn, c.command, warning)
 			}
-			if !c.deny {
+			if !c.warn {
 				return
 			}
-			for _, want := range []string{c.want, "Write \"Refs "} {
-				if !strings.Contains(reason, want) {
-					t.Errorf("denial does not say %q:\n%s", want, reason)
+			for _, want := range []string{c.want, "\"Refs "} {
+				if !strings.Contains(warning, want) {
+					t.Errorf("the warning does not say %q:\n%s", want, warning)
 				}
 			}
 		})

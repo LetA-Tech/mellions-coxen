@@ -29,41 +29,39 @@ type decision struct {
 	} `json:"hookSpecificOutput"`
 }
 
-// cmdPRBodyCheck reads a PreToolUse payload on stdin and denies a `gh pr
-// create` or `gh pr edit` whose body closes an issue by keyword on a base
-// whose default branch it can compare with, and a title, `gh pr merge` message
-// or `git commit`/`git merge` message that does on any base; prbody.Deny is the
-// predicate.
+// emitWarning puts text beside the tool call and leaves the call to the runtime:
+// context alone, with no permission decision, so it neither refuses the call nor
+// approves it. Empty text is silence.
+func emitWarning(text string) error {
+	if text == "" {
+		return nil
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(map[string]any{"hookSpecificOutput": map[string]string{
+		"hookEventName": preToolUseEvent, "additionalContext": text}})
+}
+
+// cmdPRBodyCheck reads a PreToolUse payload on stdin and warns about a closing
+// keyword in a `gh pr create` or `gh pr edit` into the default branch, and in a
+// `gh pr merge`, `git commit` or `git merge` message; prbody.Warn is the
+// predicate. It refuses only a payload it could not read.
 func cmdPRBodyCheck(ctx context.Context, args []string) error {
 	fs := newFlagSet("pr-body-check", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	payload, _, done, err := guardPayload(os.Stdin, "pr-body-check", "It denies a `gh pr create` whose body declares a closing "+
-		"keyword: on a base that is not the default branch, where GitHub resolves none, and on the "+
-		"default branch, where it closes before the proof, unless the body says the diff is the whole proof. "+
-		"A closing keyword in a title is denied on every base, since the merge commit carries it to the "+
-		"default branch, with the same whole-proof exception on the default branch. A closing keyword in a "+
-		"`gh pr merge` --subject or --body is denied on every base with no exception, since it is the merge "+
-		"commit's message, and so is one in a `git commit` or `git merge` message, which reaches the default "+
-		"branch at a push or a promotion.")
+	payload, _, done, err := guardPayload(os.Stdin, "pr-body-check", "It warns, and does not refuse, when a "+
+		"pull request into the default branch closes an issue by keyword in its body or title, unless the body "+
+		"says the diff is the whole proof, and when a `gh pr merge`, `git commit` or `git merge` message does. "+
+		"A pull request into any other branch is silent.")
 	if done {
 		return err
 	}
-	reason := prbody.Deny(payload, func(cwd, repo string) string {
+	return emitWarning(prbody.Warn(payload, func(cwd, repo string) string {
 		return defaultBranch(ctx, cwd, repo)
-	})
-	if reason == "" {
-		return nil
-	}
-	var d decision
-	d.Output.Event = preToolUseEvent
-	d.Output.Decide = "deny"
-	d.Output.Reason = reason
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetEscapeHTML(false)
-	return enc.Encode(d)
+	}))
 }
 
 // maxGuardPayload bounds a guard's read. It sits far above any tool call a model
@@ -190,8 +188,7 @@ func guardUsage(name, what string) {
 
 // defaultBranch is the branch GitHub resolves a closing keyword on: the
 // checkout's own origin/HEAD where the command runs, else the tracker's answer.
-// Empty means unknown, and unknown means the hook stays silent — a deny on a
-// guess blocks a legitimate close in a repository it cannot read.
+// Empty means unknown, and prbody.Warn says what unknown means for each text.
 func defaultBranch(ctx context.Context, cwd, repo string) string {
 	// One budget for the whole answer rather than one per command: the hook
 	// that calls this has a few seconds before the runtime kills it, and a

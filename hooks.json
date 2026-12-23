@@ -20,7 +20,7 @@
   "mellions-guards": {
     "PreToolUse": [
       {
-        "matcher": "run_command|read_file|edit_file|write_file|send_message",
+        "matcher": "run_command|read_file|edit_file|write_file",
         "hooks": [
           {
             "type": "command",

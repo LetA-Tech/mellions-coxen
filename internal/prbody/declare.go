@@ -26,23 +26,6 @@ var closing = regexp.MustCompile(`(?i)\b(close[sd]?|fix(es|ed)?|resolve[sd]?)\b:
 
 var refGroup = closing.SubexpIndex("ref")
 
-// Declared returns the first closing declaration a pull request body actually
-// makes: a closing reference in the body's own prose, which no negator in its
-// clause denies.
-func Declared(body string) (Close, bool) {
-	s := strip(body)
-	for _, m := range closing.FindAllStringSubmatchIndex(s, -1) {
-		if negated(clause(s, m[0])) {
-			continue
-		}
-		return Close{
-			Text: strings.Join(strings.Fields(s[m[0]:m[1]]), " "),
-			Ref:  s[m[2*refGroup]:m[2*refGroup+1]],
-		}, true
-	}
-	return Close{}, false
-}
-
 // proofClaim is the declaration mellions-issue-closure accepts in place of a
 // proof comment: the body says the diff is the whole proof.
 var proofClaim = regexp.MustCompile(`(?i)\b(the|this)\s+diff\s+(is|was)\s+the\s+whole\s+proof\b`)
@@ -53,20 +36,40 @@ var proofClaim = regexp.MustCompile(`(?i)\b(the|this)\s+diff\s+(is|was)\s+the\s+
 // "fixes #1611 (#1612)", or the pull request on the line above.
 var prRef = regexp.MustCompile(`#[0-9]+\b`)
 
-// firstLive returns the first closing reference GitHub resolves on the default
-// branch, and which body holds it. GitHub reads a negated keyword as a close,
-// so only a quotation excuses one there.
-func firstLive(bodies []string) (Close, int) {
-	for i, b := range bodies {
-		s := strip(b)
-		if m := closing.FindStringSubmatchIndex(s); m != nil {
-			return Close{
-				Text: strings.Join(strings.Fields(s[m[0]:m[1]]), " "),
-				Ref:  s[m[2*refGroup]:m[2*refGroup+1]],
-			}, i
+// closes returns the closing references in s, one for each issue it names.
+func closes(s string) []Close {
+	var out []Close
+	seen := map[string]bool{}
+	for _, m := range closing.FindAllStringSubmatchIndex(s, -1) {
+		ref := s[m[2*refGroup]:m[2*refGroup+1]]
+		if seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		out = append(out, Close{Text: strings.Join(strings.Fields(s[m[0]:m[1]]), " "), Ref: ref})
+	}
+	return out
+}
+
+// bodyCloses returns the closing references GitHub resolves in the bodies on the
+// default branch, and whether each body that carries one declares its diff the
+// whole proof. GitHub reads a negated keyword as a close, so only a quotation
+// excuses one there.
+func bodyCloses(bodies []string) (live []Close, proven bool) {
+	proven = true
+	for _, b := range bodies {
+		if found := closes(strip(b)); len(found) > 0 {
+			live = append(live, found...)
+			proven = proven && wholeProof(b)
 		}
 	}
-	return Close{}, -1
+	return live, proven
+}
+
+// literalCloses returns the closing references in text that becomes a commit
+// message, which is not Markdown: nothing in it is a quotation.
+func literalCloses(texts []string) []Close {
+	return closes(strings.Join(texts, "\n\n"))
 }
 
 // wholeProof reports whether the body declares, in its own prose and with no
@@ -183,43 +186,38 @@ func runLen(s string, i int) int {
 	return n
 }
 
-// clause is the text standing before a keyword within its own clause. Sentence
+// clause is the text standing before an offset within its own clause. Sentence
 // punctuation, a semicolon, a colon, a comma, a preceding issue reference and a
-// line break all end one, so a negation in one clause cannot excuse a close
-// declared in the next.
-func clause(s string, keyword int) string {
-	if i := strings.LastIndexAny(s[:keyword], ".!?;:,#\n"); i >= 0 {
-		return s[i+1 : keyword]
+// line break all end one, so a negation in one clause does not reach the
+// declaration in the next.
+func clause(s string, at int) string {
+	if i := strings.LastIndexAny(s[:at], ".!?;:,#\n"); i >= 0 {
+		return s[i+1 : at]
 	}
-	return s[:keyword]
+	return s[:at]
 }
 
 var (
 	word        = regexp.MustCompile(`[\p{L}\p{N}'’` + span + `-]+`)
 	contraction = regexp.MustCompile(`^\p{L}+n['’]t$`)
 
-	// An auxiliary in front of a negator says the verb is what is denied, so
-	// the keyword after it is denied however many words stand between.
+	// An auxiliary in front of a negator says the verb is what is negated, so
+	// the declaration after it is too, with several words between.
 	auxiliary = words("do does did will would can could shall should is are was were has have had must may might")
 	// A bare negator opens a noun phrase and governs the noun, so only one
-	// word may stand between it and the keyword.
+	// word may stand between it and the declaration.
 	bare = words("no not never nothing neither nor without")
 	// A coordinating conjunction opens a new clause the way a full stop does,
 	// and a negation does not reach past one.
 	conjunction = words("and or but")
 )
 
-// verbGap bounds the auxiliary arm in words. The widest gap an established
-// negation needs is three — "doesn't on this base close #7" — and the bound is
-// a bound rather than a proof: a verb negation that drifts five words from its
-// keyword is read as a declaration, which is the safe direction for a guard.
+// verbGap bounds the auxiliary arm in words: "it doesn't follow that the diff is
+// the whole proof" has two between. It is a bound rather than a proof.
 const verbGap = 4
 
-// nounGap bounds the bare-negator arm. One word is exactly what "no merge
-// closes #7" needs, and one less than "No doubt this closes #7", which is a
-// declaration. Distance does not settle which of those two a sentence is, so
-// this is a bound and not a proof: "not only closes #7" is still read as a
-// denial.
+// nounGap bounds the bare-negator arm: "no doubt that the diff is the whole
+// proof" declares it, and "never the diff is the whole proof" does not.
 const nounGap = 1
 
 func words(s string) map[string]bool {
@@ -230,8 +228,7 @@ func words(s string) map[string]bool {
 	return m
 }
 
-// negated reports whether a negator in the clause governs the keyword that
-// closes it.
+// negated reports whether a negator in the clause governs what follows it.
 func negated(clause string) bool {
 	ws := word.FindAllString(strings.ToLower(clause), -1)
 	for i, w := range ws {

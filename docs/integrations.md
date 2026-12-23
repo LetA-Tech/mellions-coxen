@@ -70,7 +70,7 @@ mellions install -runtime antigravity -from /path/to/mellions-coxen
 |---|---|
 | `SessionStart` | Inject identity (`agents/mellions.md`), working rules (`config/session-workflow.md`), register session presence (`runtime: "antigravity"`), work in flight, and the owner digest (skipped when `MELLIONS_DEADLINE` is set) |
 | `PreInvocation` | Gated on `invocationNum == 0` so turn-level situational awareness is injected once per turn rather than after every tool call |
-| `PreToolUse` | Guard `run_command` (secret-check, tmpglob/patternkill, shared-tree, pr-body-check), `read_file` (secret-check), `edit_file`/`write_file` (shared-tree), and `send_message` (clock-check, fail open) |
+| `PreToolUse` | Guard `run_command` (secret-check, tmpglob/patternkill, shared-tree), `read_file` (secret-check), and `edit_file`/`write_file` (shared-tree) |
 
 Mellions does not replace Antigravity permissions, sandboxing, tools, MCP configuration, subagents, or model selection.
 
@@ -79,7 +79,7 @@ Run `mellions doctor` to verify `runtime antigravity` (`agy plugin list --json`)
 Current limitations:
 
 - Antigravity does not expose a `PreCompact` hook; `mellions renew` remains available on the CLI.
-- Antigravity's `PreToolUse` contract supports `decision`/`reason`/`permissionOverrides`/`overwrite` only, not `additionalContext`, so mid-turn awareness notes are not injected on tool calls.
+- Antigravity's `PreToolUse` contract supports `decision`/`reason`/`permissionOverrides`/`overwrite` only, not `additionalContext`, so mid-turn awareness notes, and the warnings about closing keywords and message times, are not injected on tool calls.
 - Native Antigravity plugins do not load `commands/` directly, though `agy plugin install` converts those commands into skills.
 - The unattended shift runner remains Claude Code-specific.
 - `agy plugin install` requires a local directory path, not an `owner/repo` slug.

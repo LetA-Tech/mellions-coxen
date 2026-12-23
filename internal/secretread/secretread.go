@@ -263,17 +263,35 @@ func basename(word string) string {
 // secretByName classifies a word by the name it spells out, with no shell
 // expansion in between. This is the half that is as true of a fragment carved
 // out of another language as it is of a shell word.
+//
+// git names a file in an old commit or in the index as `<rev>:<path>`, so what
+// follows a colon is judged as a name of its own. A lone subject word there is
+// not: `kind:Secret` is a label.
 func secretByName(word string) bool {
+	word = reflogSelector.ReplaceAllString(word, "@")
 	base := basename(word)
 	if base == "" {
 		return false
 	}
-	for _, s := range notSecretSuffixes {
-		if strings.HasSuffix(base, s) {
-			return false
-		}
+	if secretBase(base) {
+		return true
 	}
-	if exactSecretNames[base] {
+	if name := pastRevision(base); name != base && secretBase(name) &&
+		(exactSecretNames[name] || !subjectWords[name]) {
+		return true
+	}
+	// A path that names the file by its directory rather than its basename.
+	lower := strings.ToLower(word)
+	return strings.HasSuffix(lower, ".docker/config.json") || strings.HasSuffix(lower, ".aws/config") ||
+		inSecretsFolder(lower)
+}
+
+// secretBase classifies a lowered basename.
+func secretBase(base string) bool {
+	if hasAnySuffix(base, notSecretSuffixes) {
+		return false
+	}
+	if exactSecretNames[base] || hasAnySuffix(base, secretSuffixes) {
 		return true
 	}
 	for _, p := range secretPrefixes {
@@ -281,22 +299,68 @@ func secretByName(word string) bool {
 			return true
 		}
 	}
-	for _, s := range secretSuffixes {
-		if strings.HasSuffix(base, s) {
-			return true
-		}
+	return namesTheSubject(base) && !hasAnySuffix(base, codeSuffixes)
+}
+
+func hasAnySuffix(base string, suffixes []string) bool {
+	return slices.ContainsFunc(suffixes, func(s string) bool { return strings.HasSuffix(base, s) })
+}
+
+// reflogSelector is the `@{…}` of a revision, whose text may hold spaces:
+// `HEAD@{2 days ago}:.env` is one path and no prose.
+var reflogSelector = regexp.MustCompile(`@\{[^{}\n]*\}`)
+
+// pastRevision drops what stands before the last colon of one path segment: the
+// revision in `HEAD:.env`, the stage in `:0:.env`, the host in `host:.env`.
+func pastRevision(segment string) string {
+	return segment[strings.LastIndexByte(segment, ':')+1:]
+}
+
+// secretsFolders are the directories whose files are secrets whatever they are
+// called: a deployment mounts or copies one file per secret and names it for
+// what it opens, so `/run/secrets/db_password` carries nothing a basename shows.
+var secretsFolders = map[string]bool{"secrets": true, ".secrets": true}
+
+// mountedFolders are the ones a container runtime or systemd fills under /run.
+// Nothing but a secret is ever in them, so no suffix excuses a file there.
+var mountedFolders = map[string]bool{"secrets": true, "credentials": true}
+
+// inSecretsFolder reports whether a lowered path stands inside a folder of
+// secrets. Elsewhere than under /run the folder may be a source package or a
+// document's, so code and published names in it stay readable. A URL is no path.
+func inSecretsFolder(lower string) bool {
+	if strings.Contains(lower, "://") && !strings.HasPrefix(lower, "file://") {
+		return false
 	}
-	if namesTheSubject(base) {
-		for _, s := range codeSuffixes {
-			if strings.HasSuffix(base, s) {
-				return false
+	segments := strings.Split(path.Clean(lower), "/")
+	last := len(segments) - 1
+	for i, s := range segments {
+		s = pastRevision(s)
+		if i > 0 && segments[i-1] == "run" {
+			for name := range mountedFolders {
+				if s == name && i < last || globs(s, name) {
+					return true
+				}
 			}
 		}
-		return true
+		if i == last {
+			break
+		}
+		if secretsFolders[s] || len(s) > 3 && strings.HasPrefix(s, "sec") && globs(s, "secrets") {
+			base := segments[last]
+			return !hasAnySuffix(base, codeSuffixes) && !hasAnySuffix(base, notSecretSuffixes)
+		}
 	}
-	// A path that names the file by its directory rather than its basename.
-	lower := strings.ToLower(word)
-	return strings.HasSuffix(lower, ".docker/config.json") || strings.HasSuffix(lower, ".aws/config")
+	return false
+}
+
+// globs reports whether s is a pattern a shell expands onto name.
+func globs(s, name string) bool {
+	if !strings.ContainsAny(s, "*?[") {
+		return false
+	}
+	ok, err := path.Match(s, name)
+	return ok && err == nil
 }
 
 // secretByGlob reports whether a word is a pattern the SHELL will expand onto a
@@ -553,7 +617,8 @@ func (r *scanner) read(cmds []*shellsplit.Command, vars held, stdin []string) []
 				}
 			}
 			for name := range holdsPath {
-				if !safeReaders[reader] && names(a, name) {
+				// `$D/name` is a file in the folder D holds.
+				if !safeReaders[reader] && (names(a, name) || strings.Contains(a, "$"+name+"/")) {
 					out = append(out, Finding{Path: "$" + name, Reader: reader, Held: true})
 				}
 			}

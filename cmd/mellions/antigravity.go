@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/LetA-Tech/mellions-coxen/internal/assignment"
-	"github.com/LetA-Tech/mellions-coxen/internal/prbody"
 	"github.com/LetA-Tech/mellions-coxen/internal/presence"
 	"github.com/LetA-Tech/mellions-coxen/internal/secretread"
 	"github.com/LetA-Tech/mellions-coxen/internal/sharedtree"
@@ -119,7 +118,7 @@ func cmdAntigravityHook(ctx context.Context, args []string) error {
 	case "PreInvocation":
 		return antigravityPreInvocation(*cfgPath, os.Stdin, os.Stdout)
 	case preToolUseEvent:
-		return antigravityPreToolUse(ctx, *cfgPath, os.Stdin, os.Stdout)
+		return antigravityPreToolUse(*cfgPath, os.Stdin, os.Stdout)
 	default:
 		return fmt.Errorf("antigravity-hook: unknown event %q (want SessionStart, PreInvocation, or PreToolUse)", event)
 	}
@@ -214,11 +213,11 @@ func antigravityPreInvocation(cfgPath string, in *os.File, out io.Writer) error 
 	})
 }
 
-func antigravityPreToolUse(ctx context.Context, cfgPath string, in *os.File, out io.Writer) error {
+func antigravityPreToolUse(cfgPath string, in *os.File, out io.Writer) error {
 	raw, err := readPayload(in)
 	if err == nil && raw == nil {
 		guardUsage("antigravity-hook PreToolUse", "It translates Antigravity PreToolUse payloads onto Mellions' "+
-			"secret-check, shared-tree-check, pr-body-check, and clock-check guards.")
+			"secret-check and shared-tree-check guards.")
 		return nil
 	}
 	if err != nil {
@@ -259,11 +258,6 @@ func antigravityPreToolUse(ctx context.Context, cfgPath string, in *os.File, out
 				return writeAntigravityJSON(out, antigravityToolResult{Decision: "deny", Reason: reason})
 			}
 		}
-		if reason := prbody.Deny(synth, func(cwd, repo string) string {
-			return defaultBranch(ctx, cwd, repo)
-		}); reason != "" {
-			return writeAntigravityJSON(out, antigravityToolResult{Decision: "deny", Reason: reason})
-		}
 		return writeAntigravityJSON(out, antigravityToolResult{})
 
 	case "read_file":
@@ -299,29 +293,6 @@ func antigravityPreToolUse(ctx context.Context, cfgPath string, in *os.File, out
 			synth := claudeToolPayload(tool, here, session, map[string]string{"file_path": a.Path})
 			if reason := sharedtree.Deny(synth, sharedEstate(cfg)); reason != "" {
 				return writeAntigravityJSON(out, antigravityToolResult{Decision: "deny", Reason: reason})
-			}
-		}
-		return writeAntigravityJSON(out, antigravityToolResult{})
-
-	case "send_message":
-		// Match clock-check: fail open so a broken payload never blocks
-		// cross-agent messaging.
-		now := time.Now().UTC()
-		if at := strings.TrimSpace(os.Getenv("MELLIONS_CLOCK_NOW")); at != "" {
-			if t, err := time.Parse("15:04:05", at); err == nil {
-				now = t
-			} else {
-				return writeAntigravityJSON(out, antigravityToolResult{})
-			}
-		}
-		var a struct {
-			Message any `json:"Message"`
-		}
-		if json.Unmarshal(ev.ToolCall.Args, &a) == nil {
-			if msg, ok := a.Message.(string); ok {
-				if reason := clockDeny(msg, now); reason != "" {
-					return writeAntigravityJSON(out, antigravityToolResult{Decision: "deny", Reason: reason})
-				}
 			}
 		}
 		return writeAntigravityJSON(out, antigravityToolResult{})

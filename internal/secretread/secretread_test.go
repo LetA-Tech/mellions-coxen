@@ -321,3 +321,82 @@ func TestScanBash_NarrowingDidNotWiden(t *testing.T) {
 		})
 	}
 }
+
+// Two spellings of a credential file that its basename alone does not show: a
+// file in a deployed secrets folder is named for what it opens, and git names an
+// old version as `<rev>:<path>`.
+func TestScanBash_SecretsFoldersAndOldVersions(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		cmd  string
+		deny bool
+	}{
+		{"a mounted secret", `cat /run/secrets/db_password`, true},
+		{"its older mount point", `head -c 40 /var/run/secrets/kubernetes.io/serviceaccount/token`, true},
+		{"a service manager's folder", `cat /run/credentials/api.service/db`, true},
+		{"every file in it", `cat /run/secrets/*`, true},
+		{"a glob onto the folder", `cat /run/secr*/db_password`, true},
+		{"a glob onto the folder, walked", `grep -r . /run/s*`, true},
+		{"a longer spelling of the path", `cat /run/./app/..//secrets/db_password`, true},
+		{"no suffix excuses a mounted file", `cat /run/secrets/bootstrap.sql`, true},
+		{"through a process's root", `cat /proc/1/root/run/secrets/db_password`, true},
+		{"a deployment's own folder", `cat /opt/deploy/payments/config/secrets/POSTGRES_PASSWORD`, true},
+		{"a relative one", `cat secrets/api/token`, true},
+		{"a hidden one", `cat ~/.secrets/api`, true},
+		{"on stdin", `docker login --password-stdin < /run/secrets/registry`, true},
+		{"inside a container", `docker exec api cat /run/secrets/db_password`, true},
+		{"in a container's shell", `docker exec api sh -c 'cat /run/secrets/db_password'`, true},
+		{"in another language", `python3 -c "print(open('/run/secrets/db').read())"`, true},
+		{"the folder held in a variable", `D=/run/secrets; cat "$D/db_password"`, true},
+		{"the folder held in a variable, braced", `D=/run/secrets; cat "${D}/db_password"`, true},
+		{"the file held in a variable", `F=/run/secrets/db_password; cat "$F"`, true},
+		{"captured, then printed", `P="$(cat /run/secrets/db_password)"; echo "$P"`, true},
+
+		{"an old version", `git show HEAD:.env`, true},
+		{"an older one", `git show main~3:.env.production`, true},
+		{"by commit", `git show 0a1b2c3:.pgpass`, true},
+		{"from the index", `git show :.env`, true},
+		{"from a merge stage", `git show :2:.env`, true},
+		{"from a stash", `git show stash@{0}:.env`, true},
+		{"from the reflog, spaces and all", `git show 'HEAD@{2 days ago}:.env'`, true},
+		{"relative to here", `git show HEAD:./.env`, true},
+		{"cat-file", `git -C /srv/app cat-file -p HEAD:.db_connection`, true},
+		{"in a secrets folder at the root", `git show HEAD:secrets/db_password`, true},
+		{"named by its subject", `git show HEAD:app-secrets.yaml`, true},
+		{"for each revision", `git rev-list --all | xargs -I{} git show {}:.env`, true},
+		{"an old version, captured, then printed", `E="$(git show HEAD:.env)"; echo "$E"`, true},
+		{"an old version through a shell", `bash -c 'git show HEAD:.env'`, true},
+
+		// Capturing the value without printing it stays the idiom, and what
+		// holds no secret stays readable.
+		{"a mounted secret, captured", `P="$(cat /run/secrets/db_password)"; psql "postgres://app:$P@db/app" -c 'select 1'`, false},
+		{"an old version, captured", `E="$(git show HEAD:.env)"`, false},
+		{"metadata", `stat -c %a /run/secrets/db_password && wc -c /run/secrets/db_password`, false},
+		{"a listing", `ls -la /run/secrets/`, false},
+		{"another folder in run", `cat /run/app/pid`, false},
+		{"source in a package of that name", `cat internal/secrets/loader.go`, false},
+		{"a document in one", `cat docs/secrets/rotation.md`, false},
+		{"a template in one", `cat deploy/secrets/db_password.example`, false},
+		{"an old version of source", `git show HEAD:internal/secret/secret.go`, false},
+		{"an old version of a template", `git show HEAD:.env.example`, false},
+		{"an old version of an ordinary file", `git show HEAD:config/app.yaml`, false},
+		{"a label", `kubectl get events --field-selector involvedObject.kind:Secret`, false},
+		{"a URL", `curl -s https://docs.example.com/secrets/overview`, false},
+		{"a message that names one", `git commit -m "read HEAD:.env and /run/secrets/db at boot"`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ScanBash(tt.cmd)
+			if tt.deny && len(got) == 0 {
+				t.Errorf("ScanBash(%q) allowed; want denied", tt.cmd)
+			}
+			if !tt.deny && len(got) != 0 {
+				t.Errorf("ScanBash(%q) denied on %+v; want allowed", tt.cmd, got)
+			}
+		})
+	}
+	for _, p := range []string{"/run/secrets/db_password", "/opt/deploy/payments/secrets/api"} {
+		if len(ScanPath(p)) != 1 {
+			t.Errorf("ScanPath(%q) found nothing", p)
+		}
+	}
+}

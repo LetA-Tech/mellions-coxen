@@ -10,10 +10,10 @@ into a durable second engineer. Architecture: `docs/architecture.md`.
 
 The runtime owns native permissions, tools, MCP, sandboxing, credentials and
 model settings; configuration keys that would shadow them are refused.
-Mellions also ships narrow PreToolUse safeguards for closing references,
-shared-checkout mutation, glob deletes over shared temporary roots,
-signals sent by process name or pattern, credential reads, and a SendMessage
-stamp ahead of the host clock. They are not a replacement for runtime
+Mellions also ships narrow PreToolUse safeguards for shared-checkout mutation,
+glob deletes over shared temporary roots, signals sent by process name or
+pattern, and credential reads, and warnings for closing references and a
+SendMessage stamp ahead of the host clock. They are not a replacement for runtime
 permissions or operator-enforced boundaries.
 Citations are checked by hand with `mellions cite check`; no hook runs it.
 
@@ -27,9 +27,9 @@ hooks/                  SessionStart (identity, working rules, work, digest; shi
                         partnership and program; after a compaction, working rules only)
                         UserPromptSubmit (a governing document that changed since it was
                         handed over, peers, a survey when idle — each said once)
-                        PreToolUse (shift clock; closing-reference, shared-tree and
-                        credential-read safeguards; a SendMessage stamp ahead of the
-                        host clock, which fails open)
+                        PreToolUse (shift clock; shared-tree and credential-read
+                        safeguards; warnings, never refusals, for closing references
+                        and a SendMessage stamp ahead of the host clock)
 cmd/mellions/           the CLI
 internal/signal         Signal, Source, Registry — provider-neutral core
 internal/survey         collects; never ranks
@@ -42,7 +42,7 @@ internal/provenance     DISCOVERED/DECLARED/INFERRED/UNKNOWN documents
 internal/program        discovery of what the work is for
 internal/partner        discovery of who the engineer works with
 internal/issuegate      citation resolution (stale-premise scan)
-internal/prbody         what a gh pr or git commit command hands GitHub, and whether it closes
+internal/prbody         what a gh pr or git commit command hands GitHub, and what it closes
 scripts/shift.sh        one unattended shift; deploy/ its settings and schedule
 ```
 

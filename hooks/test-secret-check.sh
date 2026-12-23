@@ -67,6 +67,17 @@ case "$out" in
   *) bad "Read of a deployed .env was not denied: ${out:-<silence>}" ;;
 esac
 
+# A deployed secrets folder names its files for what they open, and git names an
+# old version by revision: both reach the runtime as a denial.
+for leak in \
+  '{"tool_name":"Read","tool_input":{"file_path":"/run/secrets/db_password"}}' \
+  '{"tool_name":"Grep","tool_input":{"pattern":".","path":"config/secrets/api"}}' \
+  '{"tool_name":"Bash","tool_input":{"command":"cat /run/secrets/db_password"}}' \
+  '{"tool_name":"Bash","tool_input":{"command":"git show HEAD:.env"}}' ; do
+  out=$(run "$leak")
+  [[ "$out" == *'"permissionDecision":"deny"'* ]] || bad "not denied: $leak -> ${out:-<silence>}"
+done
+
 # The idiom the denial steers toward must not itself be denied, or the guard
 # teaches nothing and gets switched off.
 for ok in \

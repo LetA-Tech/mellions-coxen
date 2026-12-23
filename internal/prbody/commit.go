@@ -159,25 +159,20 @@ func gitGlobals(args []string, dir string) (string, []string) {
 	return at, nil
 }
 
-// denyCommitMessage returns the reason to refuse a closing keyword in a git
-// commit or merge message, or "". The commit reaches the default branch at a
-// push there or at the next promotion, and GitHub closes the issue then, so
-// every branch is denied, negated or not, as a merge message is. A pull
-// request that is itself the whole proof declares its close in its own body.
-func denyCommitMessage(messages []string) string {
-	for _, text := range messages {
-		m := closing.FindStringSubmatchIndex(text)
-		if m == nil {
-			continue
-		}
-		ref := text[m[2*refGroup]:m[2*refGroup+1]]
-		return "\"" + strings.Join(strings.Fields(text[m[0]:m[1]]), " ") + "\" in a git commit or merge message: " +
-			"GitHub closes " + ref + " when this commit reaches the default branch — at the push if it is pushed " +
-			"there, at the next promotion if it lands on a working branch — before any deploy and before the proof " +
-			"comment mellions-issue-closure requires is on the record.\n\n" +
-			"Write \"Refs " + ref + "\" in the message instead, and close " + ref +
-			" by hand once its acceptance is met. A pull request that is itself the whole proof declares the close " +
-			"in its own body, never in a commit message."
+// warnCommitMessage is the note for closing keywords in git commit and merge
+// messages, or "". The commit reaches the default branch at a push there or at
+// the next promotion, and GitHub closes the issue then, on whatever branch it is
+// written and negated or not. A pull request that is itself the whole proof
+// declares its close in its own body.
+func warnCommitMessage(messages []string) string {
+	live := literalCloses(messages)
+	if len(live) == 0 {
+		return ""
 	}
-	return ""
+	refs := references(live)
+	return quoted(live) + " in a git commit or merge message: GitHub closes " + refs + " when this commit reaches " +
+		"the default branch, at the push if it is pushed there and at the next promotion if it lands on a working " +
+		"branch, before any deploy and before the proof comment mellions-issue-closure requires is on the record.\n\n" +
+		"Unless that is meant, amend the message to say \"Refs " + refs + "\" before pushing it, and close " + refs +
+		" by hand once its acceptance is met. " + allowed
 }
