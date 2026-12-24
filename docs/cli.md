@@ -407,8 +407,9 @@ mellions secret-check
   file in a deployed secrets folder (`/run/secrets/db_password`,
   `config/secrets/api`), and either one in an old version (`git show HEAD:.env`).
   Outside a `run` folder, source, documents and templates in a secrets folder
-  stay readable, and so does one under `internal`, `docs`, `testdata` or
-  `fixtures` in a checkout and GitHub's address for a secret's name.
+  stay readable, and so does one under `internal`, `pkg`, `src`, `docs`,
+  `testdata` or `fixtures` in a checkout. A command that only names such a path
+  is allowed: a branch, a mount, a setting, a copy's target, a search for it.
   A Bash command whose exact bytes hash to an
   unexpired entry in the table compiled into the binary is admitted with an
   audit line, never a permission decision; a denied Bash command's reason ends
