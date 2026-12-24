@@ -425,9 +425,10 @@ var workFolders = map[string]bool{"home": true, "users": true, "tmp": true}
 // inSecretsFolder reports whether a lowered path stands inside a folder of
 // secrets. Elsewhere than under a run folder, code and published names in one
 // stay readable, and so does one inside an ordinary folder of a checkout. A URL
-// is no path.
+// is no path, but for the two hosts that serve a repository's files.
 func inSecretsFolder(lower string) bool {
-	if !strings.Contains(lower, "/") || strings.Contains(lower, "://") && !strings.HasPrefix(lower, "file://") {
+	if !strings.Contains(lower, "/") || strings.Contains(lower, "://") && !strings.HasPrefix(lower, "file://") &&
+		!strings.Contains(lower, "://api.github.com/") && !strings.Contains(lower, "://raw.githubusercontent.com/") {
 		return false
 	}
 	segments := strings.Split(path.Clean(lower), "/")
@@ -487,10 +488,48 @@ var gitRefs = map[string]bool{
 var mounts = map[string]bool{"-v": true, "--volume": true, "--mount": true, "-e": true, "--env": true}
 
 // secretAddress is GitHub's address for a secret's name. It never has the value.
-var secretAddress = regexp.MustCompile(`^/?(repos|orgs|user)/([^/]+/)*(actions|dependabot|codespaces|environments/[^/]+)/secrets/`)
+// Under `contents/` the same words are folders of a repository, whose files it has.
+var secretAddress = regexp.MustCompile(`^(https://api\.github\.com)?/?(repos/[^/]+/[^/]+|orgs/[^/]+|user)/` +
+	`(actions|dependabot|codespaces|environments/[^/]+)/secrets/[^/]*$`)
 
-// sedSubstitution is a sed script that is one s command, which opens no file.
-var sedSubstitution = regexp.MustCompile(`^s[^a-zA-Z0-9\s;{}]+[^\s;{}]*$`)
+// substitutes reports whether a word is a sed script that is one s command, with a
+// delimiter a path is not made of. Such a script opens no file.
+func substitutes(word string) bool {
+	if len(word) < 2 || word[0] != 's' || !strings.ContainsRune("#|,@%!~", rune(word[1])) {
+		return false
+	}
+	parts := strings.Split(word[2:], word[1:2])
+	return len(parts) == 3 && strings.Trim(parts[2], "gIi0123456789") == ""
+}
+
+// interpreters run a program that may open what a setting or a mount names.
+var interpreters = map[string]bool{
+	"python": true, "node": true, "ruby": true, "perl": true, "php": true, "deno": true, "bun": true,
+}
+
+// runsAReader reports whether one of a container's words could print a file in it.
+func runsAReader(args []string) bool {
+	return slices.ContainsFunc(args, func(w string) bool {
+		_, entry, glued := strings.Cut(w, "--entrypoint=")
+		if glued {
+			w = entry
+		}
+		base := path.Base(w)
+		return printers[base] || interpreters[strings.TrimRight(base, "0123456789.")] || runsShell(w)
+	})
+}
+
+// asksForPatch reports whether git's words ask it for a patch, or name a file it
+// takes a message from: `-p`, `-av`, `--patch`, `-F secrets/note`.
+func asksForPatch(args []string) bool {
+	return slices.ContainsFunc(args, func(w string) bool {
+		if strings.HasPrefix(w, "--") {
+			return strings.HasPrefix(w, "--patch") || strings.HasPrefix(w, "--verbose") ||
+				strings.HasPrefix(w, "--file") || strings.HasPrefix(w, "--template")
+		}
+		return strings.HasPrefix(w, "-") && strings.ContainsAny(w, "pvFt")
+	})
+}
 
 // namesTheFolder reports whether args[ai] stands where the reader takes a name and
 // opens nothing: a branch, a mount, a setting, a copy's far target, a pattern. It
@@ -524,22 +563,22 @@ func (r *scanner) namesTheFolder(reader string, args []string, ai int, caught bo
 	case "scp", "rsync":
 		return plain && ai == len(args)-1 && ai > 0 && strings.Contains(a, ":")
 	case "gh":
-		return secretAddress.MatchString(strings.ToLower(a)) ||
-			args[0] == "pr" && (before(1) == "--head" || before(1) == "-H" || before(1) == "--base" || before(1) == "-B")
+		return secretAddress.MatchString(strings.ToLower(a)) || args[0] == "pr" &&
+			(before(1) == "--head" || before(1) == "-H" || before(1) == "--base" || before(1) == "-B" ||
+				strings.HasPrefix(a, "--head=") || strings.HasPrefix(a, "--base="))
+	case "curl":
+		return secretAddress.MatchString(strings.ToLower(a))
 	case "sed":
-		return sedSubstitution.MatchString(a)
+		return substitutes(a)
 	case "git":
-		return gitRefs[gitSubcommand(args)] && !slices.ContainsFunc(args, func(w string) bool {
-			return strings.HasPrefix(w, "-p") || strings.HasPrefix(w, "--patch") ||
-				strings.HasPrefix(w, "-v") || strings.HasPrefix(w, "--verbose")
-		})
+		return gitRefs[gitSubcommand(args)] && !asksForPatch(args)
 	case "docker", "podman":
 		option, _, glued := strings.Cut(a, "=")
-		return plain && (slices.Contains(args[:ai], "run") || slices.Contains(args[:ai], "create")) &&
+		return plain && !runsAReader(args) && (slices.Contains(args[:ai], "run") || slices.Contains(args[:ai], "create")) &&
 			(mounts[before(1)] && (strings.Contains(a, ":") || strings.Contains(a, "=")) ||
 				glued && strings.HasPrefix(option, "--") && mounts[option])
 	case "kubectl":
-		return args[0] == "describe" || args[0] == "delete"
+		return args[0] == "delete"
 	case "grep", "egrep", "fgrep":
 		return grepPattern(args) == ai
 	}
@@ -549,16 +588,18 @@ func (r *scanner) namesTheFolder(reader string, args []string, ai int, caught bo
 // grepPattern returns the index of a grep's pattern where another operand is the
 // file it searches, or -1: with -e or -f, every plain operand is a file.
 func grepPattern(args []string) int {
-	at := -1
+	at, options := -1, true
 	for i, w := range args {
-		if strings.HasPrefix(w, "--reg") || strings.HasPrefix(w, "--file") ||
-			strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.ContainsAny(w, "ef") {
-			return -1
-		}
-		if strings.HasPrefix(w, "-") {
+		switch {
+		case options && w == "--":
+			options = false
 			continue
-		}
-		if at >= 0 {
+		case options && (strings.HasPrefix(w, "--reg") || strings.HasPrefix(w, "--file") ||
+			strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.ContainsAny(w, "ef")):
+			return -1
+		case options && strings.HasPrefix(w, "-"):
+			continue
+		case at >= 0:
 			return at
 		}
 		at = i
