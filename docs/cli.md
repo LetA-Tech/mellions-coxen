@@ -408,8 +408,9 @@ mellions secret-check
   `config/secrets/api`), and either one in an old version (`git show HEAD:.env`).
   Outside a `run` folder, source, documents and templates in a secrets folder
   stay readable, and so does one under `internal`, `pkg`, `src`, `docs`,
-  `testdata` or `fixtures` in a checkout. A command that only names such a path
-  is allowed: a branch, a mount, a setting, a copy's target, a search for it.
+  `testdata` or `fixtures` in a checkout. A word is no finding for its
+  folder where its place in the command opens nothing: a branch git is given, a
+  container's mount or setting, a copy's far target, a pattern to search for.
   A Bash command whose exact bytes hash to an
   unexpired entry in the table compiled into the binary is admitted with an
   audit line, never a permission decision; a denied Bash command's reason ends
