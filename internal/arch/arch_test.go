@@ -349,7 +349,7 @@ func TestTheHooksNameNoParticularMachine(t *testing.T) {
 // TestEveryHookIsRegistered: a hook the manifest does not name is a file
 // nobody calls, and its own test proves nothing about the running session.
 //
-// hooks/test-pr-reference.sh:236 makes this assertion for one hook, with the
+// hooks/test-pr-reference.sh makes this assertion for one hook, with the
 // reason written beside it — "hooks.json has to actually run it, or every
 // assertion above is about a file nothing invokes". It was right and it was
 // per-hook, so a hook added later inherited none of it. Measured while

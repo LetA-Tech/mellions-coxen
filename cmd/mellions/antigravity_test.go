@@ -6,7 +6,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -204,7 +203,6 @@ func TestAntigravityPreToolUseGuardsAndFailureModes(t *testing.T) {
 	t.Setenv("MELLIONS_HOME", filepath.Join(root, ".mellions"))
 	t.Setenv("MELLIONS_HOOK", "1")
 	t.Setenv("MELLIONS_SECRET_CHECK", "on")
-	t.Setenv("MELLIONS_CLOCK_NOW", "12:00:00")
 	cfgPath := writeTestConfig(t, root, []string{"demo"})
 
 	// Create an active assignment so edit_file/write_file into the shared checkout is denied.
@@ -234,15 +232,13 @@ func TestAntigravityPreToolUseGuardsAndFailureModes(t *testing.T) {
 		{"secret off still denies tmpglob", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf /tmp/tmp.*"}}}`, true, true},
 		{"secret off allows cat .env", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"run_command","args":{"CommandLine":"cat .env"}}}`, true, false},
 		{"patternkill denied", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"run_command","args":{"CommandLine":"pkill -f demo-worker"}}}`, false, true},
-		{"pr closing keyword on non-default base", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"run_command","args":{"CommandLine":"gh pr create --base dev --title fix --body \"Closes #12\""}}}`, false, true},
+		{"a closing keyword is never refused", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"run_command","args":{"CommandLine":"gh pr create --base main --title fix --body \"Closes #12\""}}}`, false, false},
 		{"safe run_command", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"run_command","args":{"CommandLine":"echo hello"}}}`, false, false},
 		{"secret read_file", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"read_file","args":{"Path":"` + filepath.Join(repoDir, ".env") + `"}}}`, false, true},
 		{"safe read_file", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"read_file","args":{"Path":"` + filepath.Join(repoDir, "README.md") + `"}}}`, false, false},
 		{"shared checkout edit_file", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"edit_file","args":{"Path":"` + filepath.Join(repoDir, "README.md") + `"}}}`, false, true},
 		{"shared checkout write_file", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"write_file","args":{"Path":"` + filepath.Join(repoDir, "new.txt") + `"}}}`, false, true},
-		{"clock ahead send_message", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"send_message","args":{"Message":"12:05Z: status update"}}}`, false, true},
-		{"clock ok send_message", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"send_message","args":{"Message":"12:00Z: status update"}}}`, false, false},
-		{"clock malformed fails open", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"send_message","args":{"Message":["12:05Z"]}}}`, false, false},
+		{"a stamp ahead of the clock is never refused", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"send_message","args":{"Message":"23:59Z: status update"}}}`, false, false},
 		{"unrecognized tool allowed", `{"conversationId":"conv-guard-1","cwd":"` + repoDir + `","toolCall":{"name":"list_resources","args":{"ServerName":"x"}}}`, false, false},
 		{"malformed JSON fails closed", `{"toolCall":{"name":"run_command","args":{"CommandLine":"ec`, false, true},
 		{"empty payload fails closed", ``, false, true},
@@ -259,7 +255,7 @@ func TestAntigravityPreToolUseGuardsAndFailureModes(t *testing.T) {
 				t.Setenv("MELLIONS_SECRET_CHECK", "on")
 			}
 			var out bytes.Buffer
-			if err := antigravityPreToolUse(context.Background(), cfgPath, pipeString(t, tc.payload), &out); err != nil {
+			if err := antigravityPreToolUse(cfgPath, pipeString(t, tc.payload), &out); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			var res antigravityToolResult

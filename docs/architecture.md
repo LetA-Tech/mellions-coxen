@@ -65,21 +65,21 @@ Four layers remain distinct:
    falsify, coordinate and hand work over. They are instructions, not an
    authorization system.
 3. **Deterministic Mellions safeguards** inspect PreToolUse payloads and can
-   deny three narrow classes: publishing a closing keyword in a pull request
-   body, title or merge message, or a commit message, that GitHub will not
-   resolve, or will resolve before the proof; mutating a configured shared checkout
+   deny two narrow classes: mutating a configured shared checkout
    instead of a lane, a clean fast-forward-only pull or merge excepted, or
    reaching other sessions' files or processes through an `rm` glob over a
    shared temporary root or a signal sent by name or pattern; and
-   reading credential-bearing files into a transcript. The first two stay
-   silent when their required context cannot be established. The credential
+   reading credential-bearing files into a transcript. The first stays
+   silent when its required context cannot be established. The credential
    detector rejects a read shape it cannot prove non-printing, and admits a
    Bash command only by the sha256 of its exact bytes against an unexpired
    entry compiled into the binary, with an audit line and no permission
    decision; `MELLIONS_SECRET_CHECK=off` is an explicit session-environment
-   override.
+   override. Two more warn and never deny: a closing keyword that would close an
+   issue before its proof, and a cross-session message stamped ahead of the
+   clock. A warning is context beside the call, with no permission decision.
    A payload a guard cannot read whole (late, absent, undecodable, over its bound)
-   is refused by all of them, as is a binary that exits or hangs before deciding,
+   is refused by all of them but the message stamp's, as is a binary that exits or hangs before deciding,
    because the runtime reads a guard's silence as allow. `onFailure: block` in
    `hooks/hooks.json` makes a guard Claude Code kills, or that cannot start, a
    refusal too; Codex has no such setting and allows it. These checks do not form a general

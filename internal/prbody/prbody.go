@@ -3,34 +3,28 @@
 // Contact: leta@letatech.ca
 
 // Package prbody decides whether a Bash tool call opens, edits or merges a pull
-// request whose body, title or merge commit message declares that it closes an
-// issue, and whether GitHub would resolve that declaration on the base the
-// command names; and whether a git commit or merge message declares one, which
-// GitHub resolves on whatever branch the commit is written.
+// request whose body, title or merge commit message closes an issue by keyword,
+// and whether a git commit or merge message does, so the session can be told.
+//
+// It warns and never refuses. A keyword is sometimes meant, a body or title can
+// be edited after the call, and a commit can be amended before it is pushed.
 //
 // GitHub resolves a closing keyword in a body only when the pull request merges
-// into the repository's default branch. On any other base the body's keyword
-// does nothing: the fix merges, the issue quietly stays open, and nothing
-// reports it. A title is different, and denyTitle says how. That body
-// is written at a moment no Skill is loaded and no gate can see, so the
-// PreToolUse hook denies the tool call there, where it is typed — a denial
-// becomes a tool result the session must answer, which advisory text delivered
-// alongside the call is not shown to do.
+// into the repository's default branch, and there it closes the issue the second
+// the merge lands: before any deploy, and before the proof comment
+// mellions-issue-closure requires is on the record. A promotion lists what each
+// merged pull request fixed, so its body is where that happens. GitHub reads a
+// negated keyword there as a close too, so every keyword outside code is named,
+// unless the body declares that the diff is the whole proof, which is the one
+// close that Skill lets a merge make.
 //
-// On the default branch the keyword is live, and it closes the issue the
-// second the merge lands — before any deploy, and before the proof comment
-// mellions-issue-closure requires is on the record. A promotion into the
-// default branch lists what each merged pull request fixed, so its body is
-// where that happens. GitHub reads a negated keyword there as a close too, so
-// every keyword outside code is denied, unless the body declares that the
-// diff is the whole proof, which is the one close that Skill lets a merge make.
+// A pull request into any other branch is not warned about at all.
 //
-// The question is four smaller ones, and each is a parse rather than a search:
+// The question is three smaller ones, and each is a parse rather than a search:
 // which commands in the payload open a pull request, what text each one hands
-// GitHub as the body, which of that text is prose rather than quotation, and
-// whether a closing keyword in that prose is declared or denied. A search over
-// the payload answers none of them — it cannot see a command boundary, a code
-// span, a line wrap or a clause — so all four are parsed here.
+// GitHub as the body, and which of that text is prose rather than quotation. A
+// search over the payload answers none of them, since it cannot see a command
+// boundary, a code span or a line wrap, so all three are parsed here.
 package prbody
 
 import (
@@ -38,6 +32,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/LetA-Tech/mellions-coxen/internal/ghcmd"
@@ -78,13 +73,15 @@ type Close struct {
 	Ref string
 }
 
-// Deny returns the reason to refuse a PreToolUse payload, or "" to stay
-// silent. defaultBranch answers with the repository's default branch, or ""
-// where it cannot be read. A --base that cannot be compared with it means
-// silence, because a deny on a guess blocks a legitimate close in a repository
-// nothing here can see; a create with no --base is on the default branch
-// whatever its name.
-func Deny(payload []byte, defaultBranch func(cwd, repo string) string) string {
+// Warn returns what to tell the session about the closing keywords a PreToolUse
+// payload hands GitHub, or "" to stay silent. Every text that carries one is
+// named, since nothing is refused and the call is read here only once.
+//
+// defaultBranch answers with the repository's default branch, or "" where it
+// cannot be read. A create with no --base is on the default branch whatever its
+// name. Where the command does not say the base, a title is named, since it
+// closes on every base sooner or later, and a body is not.
+func Warn(payload []byte, defaultBranch func(cwd, repo string) string) string {
 	var ev struct {
 		ToolName string `json:"tool_name"`
 		Cwd      string `json:"cwd"`
@@ -95,141 +92,150 @@ func Deny(payload []byte, defaultBranch func(cwd, repo string) string) string {
 	if json.Unmarshal(payload, &ev) != nil || ev.ToolName != "Bash" {
 		return ""
 	}
-	if reason := denyCommitMessage(CommitMessages(ev.Input.Command, ev.Cwd)); reason != "" {
-		return reason
+	var out []string
+	add := func(w string) {
+		if w != "" && !slices.Contains(out, w) {
+			out = append(out, w)
+		}
 	}
+	add(warnCommitMessage(CommitMessages(ev.Input.Command, ev.Cwd)))
 	for _, call := range Calls(ev.Input.Command, ev.Cwd) {
 		if call.Verb == "merge" {
-			if reason := denyMergeMessage(call); reason != "" {
-				return reason
-			}
+			add(warnMergeMessage(call))
 			continue
 		}
-		if reason := denyTitle(call, ev.Cwd, defaultBranch); reason != "" {
-			return reason
-		}
-		live, body := firstLive(call.Bodies)
-		if live.Text == "" {
+		title := literalCloses(call.Titles)
+		body, quiet := bodyCloses(call.Bodies)
+		if len(title) == 0 && len(body) == 0 {
 			continue
 		}
-		// gh pr edit without --base keeps whatever base the pull request
-		// already has, and the command does not say which.
-		if call.Base == "" && call.Verb == "edit" {
+		base := unknownBase
+		switch {
+		case call.Base != "":
+			// Looked up only for a call that carries a keyword: this runs on
+			// every Bash call and the lookup may ask the tracker.
+			base = resolve(call.Base, func() string { return defaultBranch(ev.Cwd, call.Repo) })
+		case call.Verb == "create":
+			base = defaultBase
+		}
+		if base == otherBase {
 			continue
 		}
-		// gh pr create without --base targets the default branch, whatever
-		// its name, so there is nothing to look up.
-		onDefault := call.Base == ""
-		def := ""
-		if !onDefault {
-			if def = defaultBranch(ev.Cwd, call.Repo); def == "" {
-				continue
-			}
-			onDefault = call.Base == def
+		add(warnTitle(call, title, base))
+		if base == defaultBase && !quiet {
+			add(warnBody(call, body))
 		}
-		if onDefault {
-			if wholeProof(call.Bodies[body]) {
-				continue
-			}
-			into := "the default branch"
-			if call.Base != "" {
-				into = call.Base + ", the default branch"
-			}
-			return "\"" + live.Text + "\" in a pull request into " + into +
-				": GitHub closes " + live.Ref + " the moment this merges, before any deploy and before " +
-				"the proof comment mellions-issue-closure requires is on the record. A negation does not " +
-				"stop it: GitHub reads \"does not close " + live.Ref + "\" as a close.\n\n" +
-				"Write \"Refs " + live.Ref + "\" instead, and close " + live.Ref +
-				" by hand once its acceptance is met. A merge that is itself the whole proof — never a " +
-				"promotion carrying other pull requests' work — says \"the diff is the whole proof\" in its body, " +
-				"and the keyword then stands."
-		}
-		var found Close
-		for _, b := range call.Bodies {
-			if c, ok := Declared(b); ok {
-				found = c
-				break
-			}
-		}
-		if found.Text == "" {
-			continue
-		}
-		return "\"" + found.Text + "\" in a pull request into " + call.Base +
-			": GitHub resolves a closing keyword only on the default branch, " + def +
-			". This merge will not close " + found.Ref + ", and nothing will report that it did not.\n\n" +
-			"Write \"Refs " + found.Ref + "\" instead, and close " + found.Ref +
-			" by hand once the merge is verified — mellions-issue-closure decides when, " +
-			"and CONTRIBUTING.md says the same."
 	}
-	return ""
+	return strings.Join(out, "\n\n")
 }
 
-// denyTitle returns the reason to refuse a closing keyword in the call's title,
-// or "". A merge commit puts the title in its message, so the keyword closes
-// the issue when that commit reaches the default branch: at this merge on the
-// default branch, at the next promotion from any other. Every base is therefore
-// denied, negated or not. A commit message is not Markdown, so a code span or
-// blockquote excuses nothing here. Only a merge into the default branch whose
-// body — the last --body, which is the one gh sends — declares the diff is the
-// whole proof keeps the keyword.
-func denyTitle(call Call, cwd string, defaultBranch func(cwd, repo string) string) string {
-	var live Close
-	title := ""
-	for _, t := range call.Titles {
-		if m := closing.FindStringSubmatchIndex(t); m != nil {
-			live = Close{
-				Text: strings.Join(strings.Fields(t[m[0]:m[1]]), " "),
-				Ref:  t[m[2*refGroup]:m[2*refGroup+1]],
-			}
-			title = t
-			break
-		}
+// base is what is known about the branch a pull request merges into. A `gh pr
+// edit` without --base keeps whatever base the pull request already has, and the
+// command does not say which.
+type base int
+
+const (
+	unknownBase base = iota
+	defaultBase
+	otherBase
+)
+
+// allowed is how every warning ends, so that a session does not read the note as a
+// refusal and run the command again.
+const allowed = "This check did not stop the call."
+
+// resolve compares a named base with the default branch. Where that cannot be
+// read, main and master are taken as one and any other name as another branch. A
+// name the shell has yet to expand says nothing.
+func resolve(name string, defaultBranch func() string) base {
+	if strings.ContainsAny(name, "$`") {
+		return unknownBase
 	}
-	if live.Text == "" {
+	def := defaultBranch()
+	if name == def || def == "" && (name == "main" || name == "master") {
+		return defaultBase
+	}
+	return otherBase
+}
+
+// warnBody is the note for closing keywords in a body that merges into the
+// default branch, where they are live.
+func warnBody(call Call, live []Close) string {
+	if len(live) == 0 {
 		return ""
 	}
-	onDefault := call.Base == "" && call.Verb == "create"
+	into := "the default branch"
 	if call.Base != "" {
-		def := defaultBranch(cwd, call.Repo)
-		onDefault = def != "" && call.Base == def
+		into = call.Base + ", the default branch"
 	}
-	if onDefault && len(call.Bodies) > 0 {
+	refs := references(live)
+	return quoted(live) + " in a pull request into " + into + ": GitHub closes " + refs +
+		" the moment this merges, before any deploy and before the proof comment " +
+		"mellions-issue-closure requires is on the record. A negation does not stop it: GitHub reads " +
+		"\"does not close " + live[0].Ref + "\" as a close.\n\n" +
+		"Unless that is meant, edit the body to say \"Refs " + refs + "\" before the merge, and close " + refs +
+		" by hand once its acceptance is met. A merge that is itself the whole proof, never a promotion " +
+		"carrying other pull requests' work, says \"the diff is the whole proof\" in its body. " + allowed
+}
+
+// warnTitle is the note for closing keywords in a title, or "". A merge commit
+// puts the title in its message, so the keyword closes the issue when that commit
+// reaches the default branch, negated or not. A commit message is not Markdown,
+// so a code span or blockquote excuses nothing here. Only a merge into the
+// default branch whose body (the last --body, which is the one gh sends)
+// declares the diff is the whole proof keeps the keyword.
+func warnTitle(call Call, live []Close, into base) string {
+	if len(live) == 0 {
+		return ""
+	}
+	if into == defaultBase && len(call.Bodies) > 0 {
 		body := call.Bodies[len(call.Bodies)-1]
-		if claimsProof(body) && wholeProof(title+"\n\n"+body) {
+		if claimsProof(body) && wholeProof(strings.Join(call.Titles, "\n\n")+"\n\n"+body) {
 			return ""
 		}
 	}
-	return "\"" + live.Text + "\" in a pull request title: a merge commit carries the title in its message, and " +
-		"GitHub closes " + live.Ref + " when that commit reaches the default branch — at this merge if the base is " +
-		"the default branch, at the next promotion if it is not — before any deploy and before the proof comment " +
-		"mellions-issue-closure requires is on the record.\n\n" +
-		"Write \"Refs " + live.Ref + "\" in the title instead, and close " + live.Ref +
-		" by hand once its acceptance is met. A merge into the default branch that is itself the whole proof says " +
-		"\"the diff is the whole proof\" in its body, and the keyword then stands; gh pr edit must also name that --base."
+	refs := references(live)
+	return quoted(live) + " in a pull request title: a merge commit carries the title in its message, and " +
+		"GitHub closes " + refs + " when that commit reaches the default branch, before any deploy and before " +
+		"the proof comment mellions-issue-closure requires is on the record.\n\n" +
+		"Unless that is meant, edit the title to say \"Refs " + refs + "\" before the merge, and close " + refs +
+		" by hand once its acceptance is met. " + allowed
 }
 
-// denyMergeMessage returns the reason to refuse a closing keyword in the commit
-// message gh pr merge writes, or "". Its --subject and --body become the merge
-// or squash commit's message, which reaches the default branch at this merge or
-// the next promotion, so every base is denied, negated or not, as a title is.
-// No exemption applies: a pull request's own close is declared in its body,
-// which GitHub resolves whatever the merge commit says.
-func denyMergeMessage(call Call) string {
-	for _, text := range append(append([]string{}, call.Titles...), call.Bodies...) {
-		m := closing.FindStringSubmatchIndex(text)
-		if m == nil {
-			continue
-		}
-		ref := text[m[2*refGroup]:m[2*refGroup+1]]
-		return "\"" + strings.Join(strings.Fields(text[m[0]:m[1]]), " ") + "\" in a gh pr merge --subject or --body: " +
-			"that text is the merge commit's message, and GitHub closes " + ref + " when the commit reaches the " +
-			"default branch — at this merge if the base is the default branch, at the next promotion if it is not — " +
-			"before any deploy and before the proof comment mellions-issue-closure requires is on the record.\n\n" +
-			"Write \"Refs " + ref + "\" in the merge message instead, and close " + ref +
-			" by hand once its acceptance is met. A merge into the default branch that is itself the whole proof " +
-			"declares the close in the pull request's body, never in the merge message."
+// warnMergeMessage is the note for a closing keyword in the commit message
+// gh pr merge writes, or "". Its --subject and --body become the merge or squash
+// commit's message, which reaches the default branch at this merge or the next
+// promotion, and the command does not say which base that is.
+func warnMergeMessage(call Call) string {
+	live := literalCloses(append(append([]string{}, call.Titles...), call.Bodies...))
+	if len(live) == 0 {
+		return ""
 	}
-	return ""
+	refs := references(live)
+	return quoted(live) + " in a gh pr merge --subject or --body: that text is the merge commit's message, and " +
+		"GitHub closes " + refs + " when the commit reaches the default branch, at this merge if the base is the " +
+		"default branch and at the next promotion if it is not, before the proof comment " +
+		"mellions-issue-closure requires is on the record.\n\n" +
+		"If " + refs + " closes before its acceptance is met, reopen it and say why. A merge message says \"Refs " +
+		refs + "\"; a close that is meant belongs in the pull request's body. " + allowed
+}
+
+// quoted lists the declarations as written.
+func quoted(live []Close) string {
+	var out []string
+	for _, c := range live {
+		out = append(out, "\""+c.Text+"\"")
+	}
+	return strings.Join(out, ", ")
+}
+
+// references lists the issues the declarations name.
+func references(live []Close) string {
+	var out []string
+	for _, c := range live {
+		out = append(out, c.Ref)
+	}
+	return strings.Join(out, ", ")
 }
 
 // Calls returns every pull-request call the command makes. A command line that

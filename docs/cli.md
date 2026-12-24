@@ -344,7 +344,7 @@ method for the agent.
 
 ## Deterministic checks and PreToolUse guards
 
-These commands are the CLI side of the three narrow safeguards in
+These commands are the CLI side of the narrow safeguards and warnings in
 [`architecture.md`](architecture.md). The `*-check` forms read a runtime
 PreToolUse payload when `MELLIONS_HOOK` says one is present; hand-running one
 without a payload prints usage rather than claiming that it checked anything.
@@ -361,34 +361,36 @@ mellions secret check [-path file] <command...>
 mellions secret-check
 ```
 
-- `pr-body-check` may deny `gh pr create` (or `gh pr new`) or `gh pr edit`
-  when a body supplies a closing keyword for a base on which GitHub will not
-  resolve it, or one on the default branch that closes before the proof; and
-  when a `--title` supplies one on any base, since the merge commit carries the
-  title to the default branch. It denies `gh pr merge` when its `--subject`
-  (`-t`), `--body` (`-b`) or `--body-file` (`-F`) supplies one, on any base and
-  with no exemption, since that text is the merge commit's message. A body
-  that says the diff is the whole proof keeps the keyword on the default
-  branch. Unknown default-branch state is silent for a body. It also denies
-  `git commit` and `git merge` when a `-m`/`--message`, `--trailer` or
-  `-F`/`--file` message supplies one, on any branch and with no exemption,
-  since GitHub closes the issue when that commit reaches the default branch.
+- `pr-body-check` warns, and does not refuse, when a command closes an issue by
+  keyword. It names one in the body or title of a `gh pr create` (or `gh pr new`)
+  or `gh pr edit` into the default branch, where GitHub closes the issue at the
+  merge, unless the body says the diff is the whole proof. It is silent for a
+  pull request into any other branch. Where the default branch cannot be read,
+  `main` and `master` are taken as one. Where the command does not say the base
+  (`gh pr edit` without `--base`, or a base in a variable), a title is named and
+  a body is not. It names one in a `gh pr merge` `--subject` (`-t`),
+  `--body` (`-b`) or `--body-file` (`-F`), and in a `git commit` or `git merge`
+  `-m`/`--message`, `--trailer` or `-F`/`--file` message, on any branch, since
+  GitHub closes the issue when that commit reaches the default branch. The
+  warning is context beside the call and carries no permission decision. A
+  payload it cannot read is still refused, as above.
 - `shared-tree-check` may deny a tree-mutating Git command aimed at a configured
   shared checkout instead of an assignment lane, and an `rm` (recursive or not)
   that globs directly under `/tmp`, `/var/tmp`, `/dev/shm` or `$TMPDIR`.
   Unresolved paths are silent.
-- `clock-check` may deny a `SendMessage` whose stamp, a UTC time (`HH:MMZ` or
-  `HH:MM:SSZ`), is more than a minute ahead of the host clock, naming the
-  clock. The stamp is the first time in the message's header: its first line
-  up to the first `": "`, or up to the first `", "` when the line has no
-  `": "`. A time after the header or on a later line is never judged, nor is
-  one with a date in front of it. A stamp more than twelve hours from the
+- `clock-check` warns about a `SendMessage` whose stamp, a UTC time (`HH:MMZ` or
+  `HH:MM:SSZ`), is more than a minute ahead of the host clock, and gives the
+  right time. The message has gone out when the warning is read, so the remedy
+  is a one-line correction. The stamp is the first time in the message's header:
+  its first line up to the first `": "`, or up to the first `", "` when the line
+  has no `": "`. A time after the header or on a later line is never judged, nor
+  is one with a date in front of it. A stamp more than twelve hours from the
   clock is read as the neighbouring day's, so one written 12 to 24 hours
-  earlier is refused as ahead. Unlike the guards above it fails
-  open: an absent, undecodable or unexpected payload, another tool, an
-  unreadable clock and a missing binary are all silence, so a fault in it can
-  never stop one session reaching another. `-now` replaces the clock for a
-  test; `hooks/clock-check.sh` takes it from `MELLIONS_CLOCK_NOW`.
+  earlier is named as ahead. Unlike the guards above it never refuses: an
+  absent, undecodable or unexpected payload, another tool, an unreadable clock
+  and a missing binary are all silence, so nothing in it can stop one session
+  reaching another. `-now` replaces the clock for a test; `hooks/clock-check.sh`
+  takes it from `MELLIONS_CLOCK_NOW`.
 - `cite check` is the hand-run citation validator. It reports locally
   resolvable `path:line` claims whose lines do not exist or are not quoted in
   the body, and `path:N-M` ranges the file does not reach or that end before
@@ -401,7 +403,16 @@ mellions secret-check
   `cite-check` is the same check as a PreToolUse decision; no hook calls it.
 - `secret check` is the hand-run credential-read classifier. `secret-check`
   applies it to Bash, Read, Grep and NotebookRead payloads and may deny content
-  that would enter the transcript. A Bash command whose exact bytes hash to an
+  that would enter the transcript. It judges names: a credential file's own, any
+  file in a deployed secrets folder (`/run/secrets/db_password`,
+  `config/secrets/api`), and either one in an old version (`git show HEAD:.env`).
+  Outside a `run` folder, source, documents and templates in a secrets folder
+  stay readable, and so does one under `internal`, `pkg`, `src`, `docs`,
+  `testdata` or `fixtures` in a checkout. A word is no finding for its
+  folder where its place in the command opens nothing: a branch git is given, a
+  container's mount or setting where nothing it runs is known to print, a copy's
+  far target, a pattern to search for.
+  A Bash command whose exact bytes hash to an
   unexpired entry in the table compiled into the binary is admitted with an
   audit line, never a permission decision; a denied Bash command's reason ends
   with its sha256, and the table is not consulted for Read, Grep, NotebookRead

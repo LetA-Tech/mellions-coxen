@@ -23,12 +23,12 @@ func at(t *testing.T, hms string) time.Time {
 	return v
 }
 
-func TestClockDeny(t *testing.T) {
+func TestClockWarning(t *testing.T) {
 	cases := []struct {
 		name    string
 		message string
 		now     string
-		refused bool
+		warned  bool
 	}{
 		{"ahead by 5 min", "f56 to lead-68, 01:19Z (date -u): hello", "01:14:00", true},
 		{"ahead by 5 min with seconds", "f56 to lead-68, 01:19:00Z: hello", "01:14:00", true},
@@ -53,7 +53,7 @@ func TestClockDeny(t *testing.T) {
 		{"CRLF line end", "01:19Z hello\r\nsecond", "01:14:00", true},
 
 		// A time that is content, not a stamp, is never judged. Each is under
-		// twelve hours ahead of the clock, so it would be refused if it were read.
+		// twelve hours ahead of the clock, so it would be named if it were read.
 		{"a deadline after the first colon", "lead-68: GO to review. Valid until 03:00Z by date -u", "01:14:00", false},
 		{"a deadline after the colon and a comma", "lead-68: GO, valid until 03:00Z", "01:14:00", false},
 		{"a time on a later line is not read", "hello\n03:00Z is the plan", "01:14:00", false},
@@ -84,19 +84,20 @@ func TestClockDeny(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := clockDeny(c.message, at(t, c.now))
-			if (got != "") != c.refused {
-				t.Fatalf("clockDeny(%q, %s) = %q, refused want %v", c.message, c.now, got, c.refused)
+			got := clockWarning(c.message, at(t, c.now))
+			if (got != "") != c.warned {
+				t.Fatalf("clockWarning(%q, %s) = %q, warned want %v", c.message, c.now, got, c.warned)
 			}
 		})
 	}
 }
 
-func TestClockDenyNamesTheStampTheClockAndTheRemedy(t *testing.T) {
-	got := clockDeny("f56 to lead-68, 01:19Z (date -u): hello", at(t, "01:14:10"))
-	for _, want := range []string{"01:19Z", "01:14:10Z", "4m50s", "`date -u`", "resend", "header", `", "`} {
+func TestClockWarningNamesTheStampAndTheRightTime(t *testing.T) {
+	got := clockWarning("f56 to lead-68, 01:19Z (date -u): hello", at(t, "01:14:10"))
+	for _, want := range []string{"01:19Z", "01:14:10Z", "4m50s", "the right stamp is 01:14Z", "`date -u`",
+		"did not stop the message", "correction", "header", `", "`} {
 		if !strings.Contains(got, want) {
-			t.Errorf("the reason does not say %q: %s", want, got)
+			t.Errorf("the warning does not say %q: %s", want, got)
 		}
 	}
 }
@@ -109,18 +110,34 @@ func clockPayload(tool, message string) string {
 	return string(b)
 }
 
-// The hook reaches the predicate through a payload; anything the predicate
-// cannot be shown to apply to is silence, never a refusal.
-func TestClockCheckReadsThePayloadAndFailsOpen(t *testing.T) {
-	check := func() error { return cmdClockCheck([]string{"-now", "01:14:00"}) }
-	run := func(payload string) (bool, string) {
-		return decided(t, runGuard(t, check, "1", payload))
+// warned returns the context a guard put beside a call, and fails on output that
+// decides anything: a permission decision would refuse the call or approve it.
+func warned(t *testing.T, out string) string {
+	t.Helper()
+	if out == "" {
+		return ""
 	}
+	var top map[string]map[string]string
+	if err := json.Unmarshal([]byte(out), &top); err != nil {
+		t.Fatalf("stdout is not output the runtime can parse: %v\n%s", err, out)
+	}
+	inner := top["hookSpecificOutput"]
+	if len(top) != 1 || len(inner) != 2 || inner["hookEventName"] != preToolUseEvent || inner["additionalContext"] == "" {
+		t.Fatalf("a warning carries an event and its context, and nothing else: %s", out)
+	}
+	return inner["additionalContext"]
+}
 
-	if deny, reason := run(clockPayload("SendMessage", "01:19Z hello")); !deny {
-		t.Errorf("a stamp 5 min ahead was not refused (the positive control for every allow below): %q", reason)
+// The hook reaches the predicate through a payload; anything the predicate
+// cannot be shown to apply to is silence, and nothing is ever a refusal.
+func TestClockCheckReadsThePayloadAndNeverRefuses(t *testing.T) {
+	check := func() error { return cmdClockCheck([]string{"-now", "01:14:00"}) }
+	run := func(payload string) string { return runGuard(t, check, "1", payload) }
+
+	if got := warned(t, run(clockPayload("SendMessage", "01:19Z hello"))); !strings.Contains(got, "01:14Z") {
+		t.Errorf("a stamp 5 min ahead was not answered with the right time (the positive control for every silence below): %q", got)
 	}
-	allowed := map[string]string{
+	silent := map[string]string{
 		"ahead by 30 s":               clockPayload("SendMessage", "01:14:30Z hello"),
 		"behind":                      clockPayload("SendMessage", "01:04Z hello"),
 		"no stamp":                    clockPayload("SendMessage", "hello"),
@@ -136,16 +153,16 @@ func TestClockCheckReadsThePayloadAndFailsOpen(t *testing.T) {
 		"a null message":              `{"tool_name":"SendMessage","tool_input":{"message":null}}`,
 		"an empty payload":            ``,
 	}
-	for name, payload := range allowed {
-		if deny, reason := run(payload); deny || reason != "" {
-			t.Errorf("%s was refused: %s", name, reason)
+	for name, payload := range silent {
+		if out := run(payload); out != "" {
+			t.Errorf("%s was not silent: %s", name, out)
 		}
 	}
 }
 
 func TestClockCheckWithABadClockAllows(t *testing.T) {
 	if err := cmdClockCheck([]string{"-now", "noon"}); err == nil {
-		t.Error("an unreadable -now was accepted; it must be an error, which the hook reads as allow")
+		t.Error("an unreadable -now was accepted; it must be an error, which the hook reads as silence")
 	}
 }
 

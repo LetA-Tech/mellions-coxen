@@ -138,11 +138,12 @@ const usage = `mellions — the second engineer's deterministic surface
         away state on its own.
 
   mellions pr-body-check
-        Reads a PreToolUse payload on stdin and denies a gh pr create or gh pr
-        edit whose body declares that it closes an issue: into a base GitHub
-        will not resolve it on, or into the default branch unless the body says
-        the diff is the whole proof. Silence where the base cannot be compared
-        with the default branch. hooks/pr-reference.sh is what calls it.
+        Reads a PreToolUse payload on stdin and warns, without refusing the
+        call, when it closes an issue by keyword: in the body or title of a gh
+        pr create or gh pr edit into the default branch, unless the body says
+        the diff is the whole proof, and in a gh pr merge, git commit or git
+        merge message on any branch. Silence for a pull request into any other
+        branch. hooks/pr-reference.sh is what calls it.
 
   mellions pr-merge-check
         Reads a PreToolUse payload on stdin and denies a gh pr merge whose
@@ -162,13 +163,14 @@ const usage = `mellions — the second engineer's deterministic surface
         hooks/shared-tree.sh is what calls it.
 
   mellions clock-check [-now HH:MM:SS]
-        Reads a PreToolUse payload on stdin and denies a SendMessage whose
+        Reads a PreToolUse payload on stdin and warns about a SendMessage whose
         stamp, a UTC time (HH:MMZ or HH:MM:SSZ), is more than a minute ahead
         of the host clock. The stamp is the first time in the message's
         header: its first line up to the first ": ", or up to the first ", "
         when the line has no ": ". A time after the header or on a later line
-        is never judged. Silence otherwise, and on anything it cannot read:
-        it fails open, since a refusal stops one session reaching another.
+        is never judged. The warning gives the right time; the message is
+        never stopped, since a refusal keeps one session from another. Silence
+        otherwise, and on anything it cannot read.
         -now replaces the clock. hooks/clock-check.sh is what calls it.
   mellions cite check [-file f|-] [-dir checkout] [-commit sha]
         Reports the path:line citations a document makes that the checkout does

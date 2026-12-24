@@ -53,7 +53,7 @@ func (f Finding) Reason() string {
 	case f.Unread:
 		return "this command nests more script than the guard reads, and what it cannot read it refuses."
 	case f.Reader == "":
-		return "`" + f.Path + "` is named like a credential-bearing file, and this tool " +
+		return "`" + f.Path + "` " + called(f.Path, "credential-bearing") + ", and this tool " +
 			"can return a file's content."
 	case f.Value:
 		return "`" + f.Path + "` was assigned, earlier on this command line, a word " +
@@ -68,9 +68,21 @@ func (f Finding) Reason() string {
 			"this command line, and `" + f.Reader + "` is not on the guard's list of programs " +
 			"that never print a file's content."
 	}
-	return "`" + f.Reader + " … " + f.Path + "` — `" + f.Path + "` is named like a " +
-		"credential file, and `" + f.Reader + "` is not on the guard's list of programs " +
+	return "`" + f.Reader + " … " + f.Path + "` — `" + f.Path + "` " + called(f.Path, "credential") +
+		", and `" + f.Reader + "` is not on the guard's list of programs " +
 		"that never print a file's content."
+}
+
+// called says what about a path made it a finding.
+func called(p, kind string) string {
+	switch {
+	case ownName(p):
+	case oldVersion(p) != "":
+		return "names an old version of a credential file"
+	case inSecretsFolder(strings.ToLower(p)):
+		return "stands under a folder named for secrets"
+	}
+	return "is named like a " + kind + " file"
 }
 
 // safeReaders are the command words that take a path and never write its
@@ -268,12 +280,21 @@ func secretByName(word string) bool {
 	if base == "" {
 		return false
 	}
-	for _, s := range notSecretSuffixes {
-		if strings.HasSuffix(base, s) {
-			return false
-		}
+	if secretBase(base) {
+		return true
 	}
-	if exactSecretNames[base] {
+	// A path that names the file by its directory rather than its basename.
+	lower := strings.ToLower(word)
+	return strings.HasSuffix(lower, ".docker/config.json") || strings.HasSuffix(lower, ".aws/config") ||
+		inSecretsFolder(lower)
+}
+
+// secretBase classifies a lowered basename.
+func secretBase(base string) bool {
+	if hasAnySuffix(base, notSecretSuffixes) {
+		return false
+	}
+	if exactSecretNames[base] || hasAnySuffix(base, secretSuffixes) {
 		return true
 	}
 	for _, p := range secretPrefixes {
@@ -281,22 +302,322 @@ func secretByName(word string) bool {
 			return true
 		}
 	}
-	for _, s := range secretSuffixes {
-		if strings.HasSuffix(base, s) {
-			return true
+	return namesTheSubject(base) && !hasAnySuffix(base, codeSuffixes)
+}
+
+func hasAnySuffix(base string, suffixes []string) bool {
+	return slices.ContainsFunc(suffixes, func(s string) bool { return strings.HasSuffix(base, s) })
+}
+
+// oldVersion returns word when it names a credential in an old commit or in the
+// index, `HEAD:.env`, `:0:.env` or `-L1,9:.env`, and "" when it does not. What
+// stands before the last colon is the revision, which may be a substitution or
+// hold spaces. A substitution's own words are read one by one: the object's name
+// that `$(git rev-parse HEAD:.env)` leaves is the file to the git it is given to.
+func oldVersion(word string) string {
+	// `-1 --format=%h`:.env` is the end of a backquoted revision, split at its spaces.
+	if strings.HasPrefix(word, "-") && !strings.HasPrefix(word, "-L") && !strings.HasPrefix(word, "--blob=") &&
+		!strings.Contains(word, "`") {
+		return ""
+	}
+	if namesVersion(word) {
+		return word
+	}
+	if strings.Contains(word, "$(") || strings.Contains(word, "`") {
+		if slices.ContainsFunc(strings.Fields(word), namesVersion) {
+			return word
 		}
 	}
-	if namesTheSubject(base) {
-		for _, s := range codeSuffixes {
-			if strings.HasSuffix(base, s) {
-				return false
-			}
-		}
+	return ""
+}
+
+// namesVersion reports whether what follows a word's last colon names a
+// credential, alone or in the punctuation of a subshell or a brace expansion.
+func namesVersion(word string) bool {
+	i := strings.LastIndexByte(word, ':')
+	return i >= 0 && slices.ContainsFunc(strings.FieldsFunc(word[i+1:], wrapsAPath), secretByName)
+}
+
+// namesNoContent are the git subcommands that take a word with a colon in it and
+// print no file: a refspec, a remote, an object's name, a message.
+var namesNoContent = map[string]bool{
+	"push": true, "fetch": true, "pull": true, "clone": true, "remote": true,
+	"ls-remote": true, "ls-tree": true, "rev-parse": true, "commit": true, "stash": true,
+}
+
+// readsVersions reports whether the words run a git that could print an old
+// version of a file: itself, through whatever runs it (`xargs git show`,
+// `docker exec app git show`), inside a subshell's punctuation, or under a name
+// only the shell knows (`$GIT show`, `"${G[@]}" show`, a function). One harmless
+// git does not excuse the next.
+func readsVersions(words []string) bool {
+	if len(words) > 1 && (words[1] == "show" || words[1] == "cat-file") && path.Base(words[0]) != "git" {
 		return true
 	}
-	// A path that names the file by its directory rather than its basename.
+	for i := 0; i < len(words); i++ {
+		program := path.Base(lastPart(words[i]))
+		if sub, ok := strings.CutPrefix(program, "git-"); ok && !namesNoContent[sub] {
+			return true
+		}
+		if !strings.EqualFold(program, "git") && program != "git.exe" {
+			continue
+		}
+		j := i + 1 + subcommandAt(words[i+1:])
+		if j < len(words) {
+			sub := strings.TrimRightFunc(words[j], wrapsAPath)
+			// These say whether an object is there, its type or its size.
+			asks := sub == "cat-file" && j+1 < len(words) &&
+				(words[j+1] == "-e" || words[j+1] == "-t" || words[j+1] == "-s")
+			if !namesNoContent[sub] && !asks {
+				return true
+			}
+		}
+		i = j - 1
+	}
+	return false
+}
+
+// subcommandAt returns the index of git's subcommand among its arguments, or
+// their number.
+func subcommandAt(args []string) int {
+	i := 0
+	for ; i < len(args) && strings.HasPrefix(args[i], "-"); i++ {
+		switch args[i] {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace":
+			i++
+		}
+	}
+	return min(i, len(args))
+}
+
+func gitSubcommand(args []string) string {
+	if i := subcommandAt(args); i < len(args) {
+		return args[i]
+	}
+	return ""
+}
+
+// lastPart returns the last piece of a word between a shell's punctuation: the
+// `git` of `(git`, `<(git`, `X=$(git` and `${GIT}`.
+func lastPart(word string) string {
+	word = strings.TrimRightFunc(word, wrapsAPath)
+	return word[strings.LastIndexFunc(word, wrapsAPath)+1:]
+}
+
+// secretsFolders are the directories whose files are secrets whatever they are
+// called: a deployment mounts or copies one file per secret and names it for
+// what it opens, so `/run/secrets/db_password` carries nothing a basename shows.
+var secretsFolders = map[string]bool{"secrets": true, ".secrets": true}
+
+// mountedFolders are the ones a container runtime or systemd fills under /run.
+// Nothing but a secret is ever in them, so no suffix excuses a file there.
+var mountedFolders = map[string]bool{"secrets": true, "credentials": true}
+
+// ordinaryFolders hold a package, a document or a fixture that is about secrets.
+var ordinaryFolders = map[string]bool{
+	"internal": true, "pkg": true, "src": true, "docs": true, "testdata": true, "fixtures": true,
+}
+
+// workFolders are where an absolute path to somebody's checkout begins. Anywhere
+// else an absolute path is a deployment's, and no folder there is ordinary.
+var workFolders = map[string]bool{"home": true, "users": true, "tmp": true}
+
+// inSecretsFolder reports whether a lowered path stands inside a folder of
+// secrets. Elsewhere than under a run folder, code and published names in one
+// stay readable, and so does one inside an ordinary folder of a checkout. A URL
+// is no path, but for the two GitHub hosts read here.
+func inSecretsFolder(lower string) bool {
+	if !strings.Contains(lower, "/") || strings.Contains(lower, "://") && !strings.HasPrefix(lower, "file://") &&
+		!strings.Contains(lower, "://api.github.com/") && !strings.Contains(lower, "://raw.githubusercontent.com/") {
+		return false
+	}
+	segments := strings.Split(path.Clean(lower), "/")
+	last := len(segments) - 1
+	for i := 1; i <= last; i++ {
+		if segments[i-1] != "run" {
+			continue
+		}
+		for name := range mountedFolders {
+			if segments[i] == name && i < last || globs(segments[i], name) {
+				return true
+			}
+		}
+	}
+	// `./pkg/secrets/...` is a package pattern, and no file has that name.
+	if segments[last] == "..." {
+		return false
+	}
+	checkout := segments[0] != "" || last > 0 && workFolders[segments[1]]
+	for _, s := range segments[:last] {
+		if checkout && ordinaryFolders[s] {
+			return false
+		}
+		if secretsFolders[s] || len(s) > 3 && strings.HasPrefix(s, "sec") && globs(s, "secrets") {
+			return !hasAnySuffix(segments[last], codeSuffixes) && !hasAnySuffix(segments[last], notSecretSuffixes)
+		}
+	}
+	return false
+}
+
+// ownName reports whether a word is a credential's path by the name of the file,
+// or by one of the two files a tool keeps its credentials in.
+func ownName(word string) bool {
 	lower := strings.ToLower(word)
-	return strings.HasSuffix(lower, ".docker/config.json") || strings.HasSuffix(lower, ".aws/config")
+	base := basename(word)
+	return base != "" && (secretBase(base) || strings.HasSuffix(lower, ".docker/config.json") ||
+		strings.HasSuffix(lower, ".aws/config")) || secretByGlob(word)
+}
+
+// folderOnly reports whether nothing in a word is a credential by its own name, so
+// that a finding in it rests on the folder the file stands in alone.
+func folderOnly(word string) bool {
+	return !ownName(word) && !slices.ContainsFunc(strings.FieldsFunc(word, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || wrapsAPath(r)
+	}), ownName)
+}
+
+// gitRefs are the git subcommands whose operands are branches and revisions, and
+// which print no file unless a patch is asked for.
+var gitRefs = map[string]bool{
+	"checkout": true, "switch": true, "merge": true, "branch": true, "worktree": true, "rebase": true,
+	"cherry-pick": true, "push": true, "fetch": true, "pull": true, "commit": true,
+}
+
+// mounts are the options of a container's start whose operand names a path inside
+// it or hands one over: `-v ./db:/run/secrets/db`, `-e DB_FILE=/run/secrets/db`.
+var mounts = map[string]bool{"-v": true, "--volume": true, "--mount": true, "-e": true, "--env": true}
+
+// secretAddress is GitHub's address for a secret's name. It never has the value.
+// Under `contents/` the same words are folders of a repository, whose files it has.
+var secretAddress = regexp.MustCompile(`^(https://api\.github\.com)?/?(repos/[^/]+/[^/]+|orgs/[^/]+|user)/` +
+	`(actions|dependabot|codespaces|environments/[^/]+)/secrets/[^/]*$`)
+
+// substitutes reports whether a word is a sed script that is one s command, with a
+// delimiter a path is not made of. Such a script opens no file.
+func substitutes(word string) bool {
+	if len(word) < 2 || word[0] != 's' || !strings.ContainsRune("#|,@%!~", rune(word[1])) {
+		return false
+	}
+	parts := strings.Split(word[2:], word[1:2])
+	return len(parts) == 3 && strings.Trim(parts[2], "gIi0123456789") == ""
+}
+
+// interpreters run a program that may open what a setting or a mount names.
+var interpreters = map[string]bool{
+	"python": true, "node": true, "ruby": true, "perl": true, "php": true, "deno": true, "bun": true,
+}
+
+// runsAReader reports whether one of a container's words could print a file in it.
+func runsAReader(args []string) bool {
+	return slices.ContainsFunc(args, func(w string) bool {
+		_, entry, glued := strings.Cut(w, "--entrypoint=")
+		if glued {
+			w = entry
+		}
+		base := path.Base(w)
+		// An image is a program too, whatever its tag: `mikefarah/yq:4`.
+		if i := strings.IndexAny(base, ":@"); i > 0 {
+			base = base[:i]
+		}
+		return printers[base] || interpreters[strings.TrimRight(base, "0123456789.")] || runsShell(base)
+	})
+}
+
+// asksForPatch reports whether git's words ask it for a patch, or name a file it
+// takes a message from: `-p`, `-av`, `--patch`, `-F secrets/note`.
+func asksForPatch(args []string) bool {
+	return slices.ContainsFunc(args, func(w string) bool {
+		if strings.HasPrefix(w, "--") {
+			return strings.HasPrefix(w, "--patch") || strings.HasPrefix(w, "--verbose") ||
+				strings.HasPrefix(w, "--file") || strings.HasPrefix(w, "--template")
+		}
+		return strings.HasPrefix(w, "-") && strings.ContainsAny(w, "pvFt")
+	})
+}
+
+// namesTheFolder reports whether args[ai] stands where the reader takes a name and
+// opens nothing: a branch, a mount, a setting, a copy's far target, a pattern. It
+// judges the position and never the program alone, so that a word it does not
+// place keeps the default. caught says the command's output goes on to another
+// command, which may open the name. A word that is a credential's path by its own
+// name is never one of these.
+//
+// It walks the arguments, and spends the bound for it.
+func (r *scanner) namesTheFolder(reader string, args []string, ai int, caught bool) bool {
+	a := args[ai]
+	if r.left -= len(args) + len(a)/4; r.left < 0 || !folderOnly(a) {
+		return false
+	}
+	before := func(n int) string {
+		if ai < n {
+			return ""
+		}
+		return args[ai-n]
+	}
+	if strings.HasPrefix(a, "--exclude=") || before(1) == "--exclude" ||
+		(before(1) == "-path" || before(1) == "-wholename") && (before(2) == "-not" || before(2) == "!") {
+		return true
+	}
+	plain := !strings.ContainsAny(a, " \t\n()'\"`;<>|&")
+	switch reader {
+	case "export":
+		return plain && assignment.MatchString(a)
+	case "echo", "printf":
+		return plain && !caught
+	case "scp", "rsync":
+		return plain && ai == len(args)-1 && ai > 0 && strings.Contains(a, ":")
+	case "gh":
+		return secretAddress.MatchString(strings.ToLower(a)) || args[0] == "pr" &&
+			(before(1) == "--head" || before(1) == "-H" || before(1) == "--base" || before(1) == "-B" ||
+				strings.HasPrefix(a, "--head=") || strings.HasPrefix(a, "--base="))
+	case "curl":
+		return secretAddress.MatchString(strings.ToLower(a))
+	case "sed":
+		return substitutes(a)
+	case "git":
+		return gitRefs[gitSubcommand(args)] && !asksForPatch(args)
+	case "docker", "podman":
+		option, _, glued := strings.Cut(a, "=")
+		return plain && !runsAReader(args) && (slices.Contains(args[:ai], "run") || slices.Contains(args[:ai], "create")) &&
+			(mounts[before(1)] && (strings.Contains(a, ":") || strings.Contains(a, "=")) ||
+				glued && strings.HasPrefix(option, "--") && mounts[option])
+	case "kubectl":
+		return args[0] == "delete"
+	case "grep", "egrep", "fgrep":
+		return grepPattern(args) == ai
+	}
+	return false
+}
+
+// grepPattern returns the index of a grep's pattern where another operand is the
+// file it searches, or -1: with -e or -f, every plain operand is a file.
+func grepPattern(args []string) int {
+	at, options := -1, true
+	for i, w := range args {
+		switch {
+		case options && w == "--":
+			options = false
+			continue
+		case options && (strings.HasPrefix(w, "--reg") || strings.HasPrefix(w, "--file") ||
+			strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.ContainsAny(w, "ef")):
+			return -1
+		case options && strings.HasPrefix(w, "-"):
+			continue
+		case at >= 0:
+			return at
+		}
+		at = i
+	}
+	return -1
+}
+
+// globs reports whether s is a pattern a shell expands onto name.
+func globs(s, name string) bool {
+	if !strings.ContainsAny(s, "*?[") {
+		return false
+	}
+	ok, err := path.Match(s, name)
+	return ok && err == nil
 }
 
 // secretByGlob reports whether a word is a pattern the SHELL will expand onto a
@@ -419,7 +740,7 @@ func ScanPath(p string) []Finding {
 // is silent, which is what makes the guard survivable.
 func ScanBash(command string) []Finding {
 	r := &scanner{left: maxScript + 8*len(command), inside: map[string]string{}}
-	found := r.scan(command, held{value: map[string]bool{}, path: map[string]bool{}, text: map[string]string{}}, nil)
+	found := r.scan(command, held{value: map[string]bool{}, path: map[string]bool{}, text: map[string]string{}, loop: map[string]string{}}, nil)
 	if r.left < 0 {
 		found = append(found, Finding{Path: "a nested script", Reader: "sh", Unread: true})
 	}
@@ -464,11 +785,15 @@ type scanner struct {
 // held is what the variables of one shell hold: a credential's value, read by a
 // substitution, or its path, assigned literally. Using the value is the idiom and
 // printing it is the leak. The path carries the path default: `F=.db_connection;
-// cat "$F"` opens the file exactly as `cat .db_connection` does. text is each
-// variable's assigned word, which a lone `$X` runs.
+// cat "$F"` opens the file exactly as `cat .db_connection` does. path is true for
+// one that is a credential's by its own name and false for one that is only by its
+// folder. text is each variable's assigned word, which a lone `$X` runs. loop is
+// the old version of a credential a for gives a variable; the word it held before
+// may still be live.
 type held struct {
 	value, path map[string]bool
 	text        map[string]string
+	loop        map[string]string
 }
 
 func (r *scanner) scan(command string, vars held, stdin []string) []Finding {
@@ -502,11 +827,11 @@ func (r *scanner) read(cmds []*shellsplit.Command, vars held, stdin []string) []
 		// same command line is still caught.
 		assign := func(word string) {
 			name, value, _ := strings.Cut(word, "=")
-			switch {
-			case ran != "" || r.readsSecret(value):
+			if ran != "" || r.readsSecret(value) {
 				holdsValue[name] = true
-			case IsSecretPath(value):
-				holdsPath[name] = true
+			}
+			if holdsAPath(value) {
+				holdsPath[name] = holdsPath[name] || !folderOnly(value)
 			}
 			vars.text[name] = value
 		}
@@ -546,14 +871,48 @@ func (r *scanner) read(cmds []*shellsplit.Command, vars held, stdin []string) []
 		// A variable holding a credential, printed back out. The capture was
 		// safe; handing it to a printer is the same leak one step later.
 		consumed := consumedFlags[reader]
+		loopWords(words[i:], vars)
+		line := r.resolved(words[i:], vars)
+		// `do $G show` runs what stands behind the keyword, and with
+		// `G="git -C /srv/app"` that is the words the variable holds.
+		at := 0
+		for at+1 < len(line) && keywords[strings.TrimLeft(line[at], "(")] {
+			at++
+		}
+		if past := pastWrappers(line, at); past < len(line) {
+			at = past
+		}
+		versions := readsVersions(line[at:])
+		if program := strings.Fields(line[at]); !versions && len(program) > 1 {
+			versions = readsVersions(append(program, line[at+1:]...))
+		}
+		if versions && slices.Contains(line, "cat-file") {
+			for _, text := range c.Input {
+				for _, w := range strings.Fields(text) {
+					if old := oldVersion(w); old != "" {
+						out = append(out, Finding{Path: old, Reader: reader})
+					}
+				}
+			}
+		}
+		if versions && c.Piped {
+			if old := r.versionPiped(cmds[:ci]); old != "" {
+				out = append(out, Finding{Path: old, Reader: reader})
+			}
+		}
 		for ai, a := range args {
+			if r.left -= (len(holdsValue) + len(holdsPath)) / 4; r.left < 0 {
+				break
+			}
 			for name := range holdsValue {
 				if printers[reader] && names(a, name) {
 					out = append(out, Finding{Path: "$" + name, Reader: reader, Value: true})
 				}
 			}
-			for name := range holdsPath {
-				if !safeReaders[reader] && names(a, name) {
+			for name, own := range holdsPath {
+				// `$D/name` is a file in the folder D holds.
+				if !safeReaders[reader] && (names(a, name) || strings.Contains(a, "$"+name+"/")) &&
+					!(!own && i+1+ai < argc && r.namesTheFolder(reader, args, ai, r.pipedOn(cmds[ci+1:]))) {
 					out = append(out, Finding{Path: "$" + name, Reader: reader, Held: true})
 				}
 			}
@@ -569,10 +928,19 @@ func (r *scanner) read(cmds []*shellsplit.Command, vars held, stdin []string) []
 			if spelled(c, reader, args, ai) {
 				found = namesInWord(a)
 			}
+			old := ""
+			if versions && len(found) == 0 {
+				if old = oldVersion(line[ai+1]); old != "" {
+					found = []string{old}
+				}
+			}
 			if len(found) > 0 {
 				// A path, however it is spelled: the command opens the file
 				// itself. Only the enumerated non-emitters are exonerated.
 				if !safeReaders[reader] {
+					if old == "" && i+1+ai < argc && r.namesTheFolder(reader, args, ai, r.pipedOn(cmds[ci+1:])) {
+						continue
+					}
 					for _, f := range found {
 						out = append(out, Finding{Path: f, Reader: reader})
 					}
@@ -594,6 +962,88 @@ func (r *scanner) read(cmds []*shellsplit.Command, vars held, stdin []string) []
 		}
 	}
 	return dedupe(out)
+}
+
+// holdsAPath reports whether an assigned word is a credential's path. A word that
+// substitutes is the text it reads, whatever folder it reads it from, unless what
+// follows the substitution names the file.
+func holdsAPath(value string) bool {
+	if strings.Contains(value, "$(") || strings.Contains(value, "`") {
+		base := basename(value)
+		return base != "" && secretBase(base) || secretByGlob(value)
+	}
+	return IsSecretPath(value)
+}
+
+// loopWords notes the old version of a credential that a for among the words, also
+// one behind `do` or `then`, gives its variable.
+func loopWords(words []string, vars held) {
+	k := 0
+	for k+1 < len(words) && keywords[strings.TrimLeft(words[k], "(")] {
+		k++
+	}
+	if strings.TrimLeft(words[k], "(") != "for" || len(words) < k+4 {
+		return
+	}
+	for _, w := range words[k+3:] {
+		if old := oldVersion(w); old != "" {
+			vars.loop[words[k+1]] = old
+			return
+		}
+	}
+}
+
+// resolved returns words with each lone variable of this command line replaced by
+// what it holds, whatever subshell's punctuation the word carries.
+func (r *scanner) resolved(words []string, vars held) []string {
+	var out []string
+	for i, w := range words {
+		name := loneVariable(strings.TrimRight(strings.TrimLeft(w, "(<`"), ")`;"))
+		text, ok := vars.loop[name]
+		if !ok {
+			text, ok = vars.text[name]
+		}
+		if !ok {
+			continue
+		}
+		if r.left -= len(text)/4 + 1; r.left < 0 {
+			break
+		}
+		if out == nil {
+			out = slices.Clone(words)
+		}
+		out[i] = text
+	}
+	if out == nil {
+		return words
+	}
+	return out
+}
+
+// pipedOn reports whether what is printed before cmds may be another command's
+// input: a pipe behind a loop or a group carries all of its output.
+func (r *scanner) pipedOn(cmds []*shellsplit.Command) bool {
+	r.left -= len(cmds)
+	return slices.ContainsFunc(cmds, func(c *shellsplit.Command) bool { return c.Piped })
+}
+
+// versionPiped returns an old version of a credential named earlier in the
+// pipeline that ends at the last of cmds, for a git that reads names on stdin.
+func (r *scanner) versionPiped(cmds []*shellsplit.Command) string {
+	for j := len(cmds) - 1; j >= 0; j-- {
+		for _, w := range cmds[j].Words {
+			if r.left -= len(w)/4 + 1; r.left < 0 {
+				return ""
+			}
+			if old := oldVersion(w); old != "" {
+				return old
+			}
+		}
+		if !cmds[j].Piped {
+			break
+		}
+	}
+	return ""
 }
 
 // handed reads the scripts c runs through a local shell or eval: where one is the
@@ -662,8 +1112,8 @@ func (r *scanner) handedTo(words, in []string, vars held) []Finding {
 		script, in = in, nil
 	}
 	if path.Base(words[0]) != "eval" {
-		r.left -= cloneStep * (len(vars.text) + 1)
-		vars = held{value: maps.Clone(vars.value), path: maps.Clone(vars.path), text: maps.Clone(vars.text)}
+		r.left -= cloneStep * (len(vars.text) + len(vars.loop) + 1)
+		vars = held{value: maps.Clone(vars.value), path: maps.Clone(vars.path), text: maps.Clone(vars.text), loop: maps.Clone(vars.loop)}
 	}
 	var out []Finding
 	for _, s := range script {
@@ -901,14 +1351,27 @@ const substituted = "\x00"
 // e command runs the shell.
 func (r *scanner) commands(cmds []*shellsplit.Command) string {
 	for _, c := range cmds {
-		words, _ := commandFirst(c)
+		words, argc := commandFirst(c)
 		at := 0
 		for at < len(words) && assignment.MatchString(words[at]) {
 			at++
 		}
 		at = pastWrappers(words, at)
 		grep := at < len(words) && grepReaders[path.Base(words[at])]
+		versions := readsVersions(words[at:])
 		for wi, w := range words {
+			if versions {
+				if old := oldVersion(w); old != "" {
+					return old
+				}
+			}
+			if wi > at && wi < argc && len(namesInWord(w)) > 0 &&
+				r.namesTheFolder(path.Base(words[at]), words[at+1:], wi-at-1, true) {
+				if f := r.secretInside(w); f != "" {
+					return f
+				}
+				continue
+			}
 			if _, v, ok := strings.Cut(w, "="); grep && ok && strings.HasPrefix(w, "--") && secretByGlob(v) {
 				return v
 			}
@@ -983,7 +1446,14 @@ func secretInText(word string) string {
 // nameInText returns a credential's name inside a word's text, or "". A subject
 // word that is not itself a credential's name is none.
 func nameInText(word string) string {
-	for _, tok := range strings.Fields(word) {
+	words := strings.Fields(word)
+	versions := strings.Contains(word, ":") && readsVersions(words)
+	for _, tok := range words {
+		if versions {
+			if old := oldVersion(strings.TrimLeftFunc(tok, wrapsAPath)); old != "" {
+				return old
+			}
+		}
 		for _, f := range strings.FieldsFunc(tok, wrapsAPath) {
 			lower := strings.ToLower(f)
 			if subjectWords[lower] && !exactSecretNames[lower] {
