@@ -410,6 +410,8 @@ func TestScanBash_SecretsFoldersAndOldVersions(t *testing.T) {
 		{"as a message", `git commit -F secrets/db`, true},
 		{"a folder that looks like a sed script", `sed -n 1,5p s-app/secrets/db`, true},
 		{"a grep's second operand", `grep -h -- '-----BEGIN' secrets/tls app.log`, true},
+		{"a mount an image prints, by its tag", `docker run --rm --mount type=bind,src=/run/secrets/db,dst=/x mikefarah/yq:4 . /x`, true},
+		{"a setting an image reads, by its tag", `docker run --rm -e F=/run/secrets/db node:20 -p 'require("fs").readFileSync(process.env.F,"utf8")'`, true},
 		{"for each revision", `git rev-list --all | xargs -I{} git show {}:.env`, true},
 		{"an old version, captured, then printed", `E="$(git show HEAD:.env)"; echo "$E"`, true},
 		{"an old version through a shell", `bash -c 'git show HEAD:.env'`, true},

@@ -80,7 +80,7 @@ func called(p, kind string) string {
 	case oldVersion(p) != "":
 		return "names an old version of a credential file"
 	case inSecretsFolder(strings.ToLower(p)):
-		return "stands in a folder of secrets"
+		return "stands under a folder named for secrets"
 	}
 	return "is named like a " + kind + " file"
 }
@@ -425,7 +425,7 @@ var workFolders = map[string]bool{"home": true, "users": true, "tmp": true}
 // inSecretsFolder reports whether a lowered path stands inside a folder of
 // secrets. Elsewhere than under a run folder, code and published names in one
 // stay readable, and so does one inside an ordinary folder of a checkout. A URL
-// is no path, but for the two hosts that serve a repository's files.
+// is no path, but for the two GitHub hosts read here.
 func inSecretsFolder(lower string) bool {
 	if !strings.Contains(lower, "/") || strings.Contains(lower, "://") && !strings.HasPrefix(lower, "file://") &&
 		!strings.Contains(lower, "://api.github.com/") && !strings.Contains(lower, "://raw.githubusercontent.com/") {
@@ -515,7 +515,11 @@ func runsAReader(args []string) bool {
 			w = entry
 		}
 		base := path.Base(w)
-		return printers[base] || interpreters[strings.TrimRight(base, "0123456789.")] || runsShell(w)
+		// An image is a program too, whatever its tag: `mikefarah/yq:4`.
+		if i := strings.IndexAny(base, ":@"); i > 0 {
+			base = base[:i]
+		}
+		return printers[base] || interpreters[strings.TrimRight(base, "0123456789.")] || runsShell(base)
 	})
 }
 

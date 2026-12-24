@@ -410,7 +410,8 @@ mellions secret-check
   stay readable, and so does one under `internal`, `pkg`, `src`, `docs`,
   `testdata` or `fixtures` in a checkout. A word is no finding for its
   folder where its place in the command opens nothing: a branch git is given, a
-  container's mount or setting, a copy's far target, a pattern to search for.
+  container's mount or setting where nothing it runs is known to print, a copy's
+  far target, a pattern to search for.
   A Bash command whose exact bytes hash to an
   unexpired entry in the table compiled into the binary is admitted with an
   audit line, never a permission decision; a denied Bash command's reason ends
