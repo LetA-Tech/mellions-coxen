@@ -25,6 +25,9 @@ export MELLIONS_BIN="$bin"
 
 payload() { printf '{"tool_name":"Bash","cwd":"/tmp","tool_input":{"command":"%s"}}' "$1"; }
 
+# A guard that read the whole call speaks for itself: a denial, or for
+# pr-reference.sh a warning that decides nothing.
+own_answer() { own_denial "$1" || [[ "$1" == *'"additionalContext":"'* && "$1" != *ecision* ]]; }
 own_denial() { [[ "$1" == *'"permissionDecision":"deny"'* && "$1" != *'not examined'* ]]; }
 unread_refusal() { [[ "$1" == *'"permissionDecision":"deny"'* && "$1" == *'not examined'* ]]; }
 
@@ -41,10 +44,10 @@ do
   payload "${pair#*|}" >"$f"
   size=$(wc -c <"$f")
 
-  # Whole and at once: the guard's own denial. This is the positive control
+  # Whole and at once: the guard's own answer. This is the positive control
   # every case below is read against.
   out=$(bash "$hook" <"$f" 2>/dev/null)
-  own_denial "$out" || bad "$name: a whole payload was not denied by the guard: ${out:-<silence>}"
+  own_answer "$out" || bad "$name: a whole payload got no answer from the guard: ${out:-<silence>}"
 
   # An ordinary command is silence: the refusal must not spread.
   payload 'echo hi' >"$tmp/ok.json"

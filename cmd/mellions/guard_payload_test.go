@@ -261,7 +261,6 @@ func TestAGuardDecidesALargePayloadWhole(t *testing.T) {
 		says    string
 	}{
 		"secret-check":      {everyGuard["secret-check"], "cat .db_connection" + pad, "read a credential"},
-		"pr-body-check":     {everyGuard["pr-body-check"], `git commit -m "Closes #7"` + pad, "#7"},
 		"shared-tree-check": {everyGuard["shared-tree-check"], "pkill -f worker" + pad, "pkill"},
 	} {
 		t.Run(guard, func(t *testing.T) {
@@ -270,6 +269,10 @@ func TestAGuardDecidesALargePayloadWhole(t *testing.T) {
 				t.Errorf("want the guard's own denial naming %q, got deny=%v reason=%.200q", c.says, deny, reason)
 			}
 		})
+	}
+	got := warned(t, runGuard(t, everyGuard["pr-body-check"], "1", bashPayload(t, `git commit -m "Closes #7"`+pad)))
+	if !strings.Contains(got, "#7") {
+		t.Errorf("pr-body-check: want its warning naming #7, got %.200q", got)
 	}
 }
 

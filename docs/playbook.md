@@ -136,14 +136,17 @@ and lifecycle placement around the model's own technical judgment.
 The runtime remains the permission authority. Mellions also ships narrow
 PreToolUse checks that may deny a tool call:
 
-- a `gh pr create` or `gh pr edit` body that declares an issue closed on a
-  branch where GitHub will not resolve the keyword;
 - a tree-mutating Git command aimed at a configured shared checkout rather
   than the session's assignment worktree;
 - an `rm` of a glob over a temporary root every session shares, or a signal
   sent by process name or pattern;
 - a shell/read/grep/notebook operation that would put credential-file contents
   into the transcript.
+
+Two more only warn, and the call goes ahead: a closing keyword in a pull request
+into the default branch, a merge message or a commit message, and a cross-session
+message stamped ahead of the clock. Read the warning and correct what it names
+where the close or the time is not what you meant.
 
 These are mechanical invariants, not a general approval system. They do not
 replace native permission prompts, branch protection, scoped tokens,

@@ -11,11 +11,11 @@ import (
 	"testing"
 )
 
-// TestDenyAMergeMessage: gh pr merge's --subject and --body are the merge or
+// TestWarnOfAMergeMessage: gh pr merge's --subject and --body are the merge or
 // squash commit's message, and GitHub resolves a closing keyword in a commit
 // message once that commit reaches the default branch, so a merge into dev
 // closes the issue at the promotion that carries the commit into main.
-func TestDenyAMergeMessage(t *testing.T) {
+func TestWarnOfAMergeMessage(t *testing.T) {
 	const merge = "in a gh pr merge --subject or --body"
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "msg.md"), []byte("Squash of the parser fix.\n\nFixes #7\n"), 0o600); err != nil {
@@ -24,7 +24,7 @@ func TestDenyAMergeMessage(t *testing.T) {
 	cases := []struct {
 		name    string
 		command string
-		deny    bool
+		warn    bool
 		want    string
 	}{
 		{"--subject", `gh pr merge 12 --merge --subject "Merge the parser fix (Fixes #7)"`, true, merge},
@@ -52,16 +52,16 @@ func TestDenyAMergeMessage(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			reason := Deny(payload(t, dir, "Bash", c.command), stub)
-			if (reason != "") != c.deny {
-				t.Fatalf("deny=%v, want %v\ncommand: %s\nreason: %s", reason != "", c.deny, c.command, reason)
+			warning := Warn(payload(t, dir, "Bash", c.command), stub)
+			if (warning != "") != c.warn {
+				t.Fatalf("warned=%v, want %v\ncommand: %s\nwarning: %s", warning != "", c.warn, c.command, warning)
 			}
-			if !c.deny {
+			if !c.warn {
 				return
 			}
-			for _, want := range []string{c.want, "Write \"Refs "} {
-				if !strings.Contains(reason, want) {
-					t.Errorf("denial does not say %q:\n%s", want, reason)
+			for _, want := range []string{c.want, "\"Refs "} {
+				if !strings.Contains(warning, want) {
+					t.Errorf("the warning does not say %q:\n%s", want, warning)
 				}
 			}
 		})
